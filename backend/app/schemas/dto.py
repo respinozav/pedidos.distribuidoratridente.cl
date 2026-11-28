@@ -792,6 +792,70 @@ class IASendMessageInput(BaseModel):
     mensaje: str = Field(min_length=1, max_length=4000)
 
 
+class TicketCreateInput(BaseModel):
+    titulo: str = Field(..., min_length=3, max_length=200)
+    descripcion: str = Field(..., min_length=3)
+    tipo: str = Field(..., pattern="^(BUG|MEJORA)$")
+    costo_clp: Decimal | None = None
+    dias_estimados: int | None = 7
+    asignado_a_id: UUID
+
+
+class TicketUpdateInput(BaseModel):
+    titulo: str | None = Field(None, min_length=3, max_length=200)
+    descripcion: str | None = Field(None, min_length=3)
+    tipo: str | None = Field(None, pattern="^(BUG|MEJORA)$")
+    costo_clp: Decimal | None = None
+    dias_estimados: int | None = None
+    estado: str | None = Field(None, pattern="^(ASIGNADO|PRUEBAS_QA|FINALIZADO)$")
+    asignado_a_id: UUID | None = None
+
+
+class TicketUpdateEstadoInput(BaseModel):
+    estado: str = Field(..., pattern="^(ASIGNADO|PRUEBAS_QA|FINALIZADO)$")
+
+
+class TicketUsuarioOutput(ORMModel):
+    id: UUID
+    nombre: str
+    correo: str
+
+
+class TicketHistorialOutput(ORMModel):
+    id: UUID
+    ticket_id: UUID
+    usuario_id: UUID | None = None
+    accion: str
+    campo: str | None = None
+    valor_anterior: str | None = None
+    valor_nuevo: str | None = None
+    detalle: str
+    usuario: TicketUsuarioOutput | None = None
+    created_at: datetime
+
+
+class TicketOutput(ORMModel):
+    id: UUID
+    codigo: str
+    titulo: str
+    descripcion: str
+    tipo: str
+    costo_clp: Decimal | None = None
+    dias_estimados: int | None = None
+    estado: str
+    urgente: bool
+    creado_por_id: UUID | None = None
+    asignado_a_id: UUID
+    creado_por: TicketUsuarioOutput | None = None
+    asignado_a: TicketUsuarioOutput | None = None
+    created_at: datetime
+    updated_at: datetime
+    finalizado_at: datetime | None = None
+    historial: list[TicketHistorialOutput] = []
+
+
+
+
 
 
 
