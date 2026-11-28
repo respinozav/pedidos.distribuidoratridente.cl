@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timezone
 from decimal import Decimal
 import logging
 from typing import Any
@@ -10,7 +10,7 @@ from uuid import UUID
 logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy import Date, String, and_, cast, func, or_, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.dependencies import (
@@ -60,6 +60,8 @@ from app.models.entities import (
     Publicidad,
     Rol,
     SesionLog,
+    Ticket,
+    TicketHistorial,
     Usuario,
     VentaVendedor,
 )
@@ -73,6 +75,12 @@ from app.schemas.dto import (
     AdminProfileUpdate,
     AdminOrderCreateInput,
     AvisoStockInput,
+    TicketCreateInput,
+    TicketUpdateInput,
+    TicketUpdateEstadoInput,
+    TicketUsuarioOutput,
+    TicketHistorialOutput,
+    TicketOutput,
     AvisoStockOutput,
     CamilaLogCreate,
     CamilaLogOutput,
@@ -173,6 +181,7 @@ from app.schemas.cart import (
 )
 from app.services.cart_service import CartService
 from app.services.asistente_pedido_service import AsistentePedidoService
+from app.services.ticket_notifications import dispatch_ticket_notification
 
 
 router = APIRouter(prefix="/api")
@@ -2664,6 +2673,470 @@ def cotizador_historial_cotizante(
 ) -> list[dict[str, Any]]:
     """Obtiene el historial de cotizaciones con fecha y detalle de productos cotizados para un cliente."""
     return obtener_historial_cotizante(database, identificador=identificador)
+
+
+# ---------------------------------------------------------------------------
+# Módulo: Ticketera (Gestión de Mejoras y Bugs)
+# ---------------------------------------------------------------------------
+
+def _generar_codigo_ticket(db: Session) -> str:
+    """Genera un código secuencial único tipo TICK-001, TICK-002, etc."""
+    try:
+        seq_val = db.execute(text("SELECT nextval('bdtridente.ticket_seq')")).scalar()
+        if seq_val is not None:
+            return f"TICK-{int(seq_val):03d}"
+    except Exception:
+        db.rollback()
+
+    count = db.scalar(select(func.count(Ticket.id))) or 0
+    candidate = f"TICK-{(count + 1):03d}"
+    while db.scalar(select(Ticket.id).where(Ticket.codigo == candidate)):
+        count += 1
+        candidate = f"TICK-{(count + 1):03d}"
+    return candidate
+
+
+@router.get("/tickets/administradores", response_model=list[TicketUsuarioOutput], tags=["Ticketera"])
+def listar_administradores_tickets(
+    database: DatabaseSession,
+    _: AdminUser,
+) -> list[TicketUsuarioOutput]:
+    """Lista usuarios administrativos activos elegibles para asignación de tickets."""
+    usuarios = database.scalars(
+        select(Usuario)
+        .join(Usuario.rol)
+        .where(
+            Usuario.activo.is_(True),
+            func.upper(Rol.nombre) != "CLIENTE",
+        )
+        .order_by(Usuario.nombre.asc())
+    ).all()
+    return [TicketUsuarioOutput(id=u.id, nombre=u.nombre, correo=u.correo) for u in usuarios]
+
+
+@router.post("/tickets", response_model=TicketOutput, status_code=status.HTTP_201_CREATED, tags=["Ticketera"])
+def crear_ticket(
+    payload: TicketCreateInput,
+    database: DatabaseSession,
+    current_user: AdminUser,
+) -> Ticket:
+    """Crea un nuevo ticket con validación de reglas de negocio para Bug o Mejora."""
+    asignado = database.scalar(
+        select(Usuario).where(Usuario.id == payload.asignado_a_id, Usuario.activo.is_(True))
+    )
+    if not asignado:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El usuario asignado seleccionado no existe o no se encuentra activo",
+        )
+
+    codigo = _generar_codigo_ticket(database)
+
+    tipo_normalizado = payload.tipo.strip().upper()
+    if tipo_normalizado == "BUG":
+        urgente = True
+        costo_clp = None
+        dias_estimados = None
+    else:
+        urgente = False
+        costo_clp = payload.costo_clp
+        dias_estimados = payload.dias_estimados if payload.dias_estimados is not None else 7
+
+    ticket = Ticket(
+        codigo=codigo,
+        titulo=payload.titulo.strip(),
+        descripcion=payload.descripcion.strip(),
+        tipo=tipo_normalizado,
+        costo_clp=costo_clp,
+        dias_estimados=dias_estimados,
+        estado="ASIGNADO",
+        urgente=urgente,
+        creado_por_id=current_user.id,
+        asignado_a_id=payload.asignado_a_id,
+    )
+    database.add(ticket)
+    database.flush()
+
+    # Registrar evento de creación en la bitácora de auditoría
+    historial_creacion = TicketHistorial(
+        ticket_id=ticket.id,
+        usuario_id=current_user.id,
+        accion="CREACION",
+        campo=None,
+        valor_anterior=None,
+        valor_nuevo="ASIGNADO",
+        detalle=f"Ticket creado con tipo {tipo_normalizado} y asignado a {asignado.nombre} por {current_user.nombre}.",
+    )
+    database.add(historial_creacion)
+    database.commit()
+    database.refresh(ticket, ["creado_por", "asignado_a", "historial"])
+
+    # Notificar por correo al creador y al responsable asignado
+    dispatch_ticket_notification(
+        ticket_id=ticket.id,
+        tipo_evento="CREACION",
+        autor_nombre=current_user.nombre,
+        autor_correo=current_user.correo,
+    )
+    return ticket
+
+
+@router.get("/tickets/mis-tickets", response_model=list[TicketOutput], tags=["Ticketera"])
+def listar_mis_tickets(
+    database: DatabaseSession,
+    current_user: AdminUser,
+    estado: str | None = Query(default=None),
+) -> list[Ticket]:
+    """Retorna los tickets asignados exclusivamente al usuario autenticado con soporte de filtro de estado."""
+    query = (
+        select(Ticket)
+        .options(
+            selectinload(Ticket.creado_por),
+            selectinload(Ticket.asignado_a),
+            selectinload(Ticket.historial).selectinload(TicketHistorial.usuario),
+        )
+        .where(Ticket.asignado_a_id == current_user.id)
+    )
+
+    def _val(x, def_val=None):
+        if x is None or hasattr(x, "default") or type(x).__name__ in ("FieldInfo", "Query"):
+            return def_val
+        return x
+
+    estado_val = _val(estado, None)
+    if estado_val:
+        est_upper = str(estado_val).strip().upper()
+        if est_upper == "ACTIVOS":
+            query = query.where(Ticket.estado.in_(["ASIGNADO", "PRUEBAS_QA"]))
+        elif est_upper not in ("TODOS", "ALL", ""):
+            query = query.where(Ticket.estado == est_upper)
+
+    query = query.order_by(Ticket.urgente.desc(), Ticket.created_at.desc())
+    return list(database.scalars(query).all())
+
+
+@router.get("/tickets", response_model=list[TicketOutput], tags=["Ticketera"])
+def listar_historial_tickets(
+    database: DatabaseSession,
+    _: AdminUser,
+    estado: str | None = Query(default="ASIGNADO"),
+    asignado_a_id: UUID | None = Query(default=None),
+    tipo: str | None = Query(default=None),
+    fecha_desde: date | None = Query(default=None),
+    fecha_hasta: date | None = Query(default=None),
+) -> list[Ticket]:
+    """Retorna el historial global de tickets con soporte de filtros."""
+    query = (
+        select(Ticket)
+        .options(
+            selectinload(Ticket.creado_por),
+            selectinload(Ticket.asignado_a),
+            selectinload(Ticket.historial).selectinload(TicketHistorial.usuario),
+        )
+    )
+
+    def _val(x, def_val=None):
+        if x is None or hasattr(x, "default") or type(x).__name__ in ("FieldInfo", "Query"):
+            return def_val
+        return x
+
+    estado_val = _val(estado, "ASIGNADO")
+    asignado_val = _val(asignado_a_id, None)
+    tipo_val = _val(tipo, None)
+    fecha_desde_val = _val(fecha_desde, None)
+    fecha_hasta_val = _val(fecha_hasta, None)
+
+    if estado_val and str(estado_val).strip().upper() not in ("TODOS", "ALL", ""):
+        query = query.where(Ticket.estado == str(estado_val).strip().upper())
+
+    if asignado_val:
+        query = query.where(Ticket.asignado_a_id == asignado_val)
+
+    if tipo_val and str(tipo_val).strip().upper() not in ("TODOS", "ALL", ""):
+        query = query.where(Ticket.tipo == str(tipo_val).strip().upper())
+
+    if fecha_desde_val:
+        query = query.where(cast(Ticket.created_at, Date) >= fecha_desde_val)
+
+    if fecha_hasta_val:
+        query = query.where(cast(Ticket.created_at, Date) <= fecha_hasta_val)
+
+    query = query.order_by(Ticket.urgente.desc(), Ticket.created_at.desc())
+    return list(database.scalars(query).all())
+
+
+@router.get("/tickets/{ticket_id}", response_model=TicketOutput, tags=["Ticketera"])
+def obtener_ticket_por_id(
+    ticket_id: UUID,
+    database: DatabaseSession,
+    _: AdminUser,
+) -> Ticket:
+    """Obtiene el detalle de un ticket específico."""
+    ticket = database.scalar(
+        select(Ticket)
+        .options(
+            selectinload(Ticket.creado_por),
+            selectinload(Ticket.asignado_a),
+            selectinload(Ticket.historial).selectinload(TicketHistorial.usuario),
+        )
+        .where(Ticket.id == ticket_id)
+    )
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket no encontrado")
+    return ticket
+
+
+@router.patch("/tickets/{ticket_id}/estado", response_model=TicketOutput, tags=["Ticketera"])
+def actualizar_estado_ticket(
+    ticket_id: UUID,
+    payload: TicketUpdateEstadoInput,
+    database: DatabaseSession,
+    current_user: AdminUser,
+) -> Ticket:
+    """Actualiza el estado de un ticket y registra la auditoría del cambio."""
+    ticket = database.scalar(
+        select(Ticket)
+        .options(
+            selectinload(Ticket.creado_por),
+            selectinload(Ticket.asignado_a),
+            selectinload(Ticket.historial).selectinload(TicketHistorial.usuario),
+        )
+        .where(Ticket.id == ticket_id)
+    )
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket no encontrado")
+
+    nuevo_estado = payload.estado.strip().upper()
+    if ticket.estado != nuevo_estado:
+        historial = TicketHistorial(
+            ticket_id=ticket.id,
+            usuario_id=current_user.id,
+            accion="CAMBIO_ESTADO",
+            campo="estado",
+            valor_anterior=ticket.estado,
+            valor_nuevo=nuevo_estado,
+            detalle=f"Estado actualizado de {ticket.estado} a {nuevo_estado} por {current_user.nombre}.",
+        )
+        database.add(historial)
+        ticket.estado = nuevo_estado
+        ticket.updated_at = datetime.now(timezone.utc)
+        if nuevo_estado == "FINALIZADO":
+            ticket.finalizado_at = datetime.now(timezone.utc)
+        else:
+            ticket.finalizado_at = None
+
+        database.commit()
+        database.refresh(ticket, ["creado_por", "asignado_a", "historial"])
+
+        # Notificar por correo al creador y al responsable asignado del cambio de estado
+        dispatch_ticket_notification(
+            ticket_id=ticket.id,
+            tipo_evento="CAMBIO_ESTADO",
+            autor_nombre=current_user.nombre,
+            autor_correo=current_user.correo,
+            cambios_detalles=[f"Estado actualizado de {historial.valor_anterior} a {nuevo_estado}."],
+        )
+    return ticket
+
+
+@router.put("/tickets/{ticket_id}", response_model=TicketOutput, tags=["Ticketera"])
+def editar_ticket(
+    ticket_id: UUID,
+    payload: TicketUpdateInput,
+    database: DatabaseSession,
+    current_user: AdminUser,
+) -> Ticket:
+    """Edita los campos del ticket y registra auditoría de cada modificación."""
+    ticket = database.scalar(
+        select(Ticket)
+        .options(
+            selectinload(Ticket.creado_por),
+            selectinload(Ticket.asignado_a),
+            selectinload(Ticket.historial).selectinload(TicketHistorial.usuario),
+        )
+        .where(Ticket.id == ticket_id)
+    )
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket no encontrado")
+
+    cambios: list[TicketHistorial] = []
+    asignado_previo_correo = ticket.asignado_a.correo if ticket.asignado_a else None
+
+    # 1. Título
+    if payload.titulo is not None and payload.titulo.strip() != ticket.titulo:
+        cambios.append(
+            TicketHistorial(
+                ticket_id=ticket.id,
+                usuario_id=current_user.id,
+                accion="EDICION_TITULO",
+                campo="titulo",
+                valor_anterior=ticket.titulo,
+                valor_nuevo=payload.titulo.strip(),
+                detalle=f"Título modificado de '{ticket.titulo}' a '{payload.titulo.strip()}' por {current_user.nombre}.",
+            )
+        )
+        ticket.titulo = payload.titulo.strip()
+
+    # 2. Descripción
+    if payload.descripcion is not None and payload.descripcion.strip() != ticket.descripcion:
+        cambios.append(
+            TicketHistorial(
+                ticket_id=ticket.id,
+                usuario_id=current_user.id,
+                accion="EDICION_DESCRIPCION",
+                campo="descripcion",
+                valor_anterior="[Descripción previa]",
+                valor_nuevo="[Descripción actualizada]",
+                detalle=f"Descripción actualizada por {current_user.nombre}.",
+            )
+        )
+        ticket.descripcion = payload.descripcion.strip()
+
+    # 3. Tipo (BUG / MEJORA)
+    if payload.tipo is not None:
+        nuevo_tipo = payload.tipo.strip().upper()
+        if nuevo_tipo != ticket.tipo:
+            cambios.append(
+                TicketHistorial(
+                    ticket_id=ticket.id,
+                    usuario_id=current_user.id,
+                    accion="CAMBIO_TIPO",
+                    campo="tipo",
+                    valor_anterior=ticket.tipo,
+                    valor_nuevo=nuevo_tipo,
+                    detalle=f"Tipo de ticket cambiado de {ticket.tipo} a {nuevo_tipo} por {current_user.nombre}.",
+                )
+            )
+            ticket.tipo = nuevo_tipo
+            if nuevo_tipo == "BUG":
+                ticket.urgente = True
+                ticket.costo_clp = None
+                ticket.dias_estimados = None
+            else:
+                ticket.urgente = False
+                if payload.dias_estimados is not None:
+                    ticket.dias_estimados = payload.dias_estimados
+                elif ticket.dias_estimados is None:
+                    ticket.dias_estimados = 7
+
+    # 4. Costo CLP
+    if payload.costo_clp is not None or (payload.costo_clp is None and ticket.costo_clp is not None and payload.tipo == "BUG"):
+        costo_anterior = f"${int(ticket.costo_clp):,}".replace(",", ".") if ticket.costo_clp is not None else "Sin costo"
+        costo_nuevo = f"${int(payload.costo_clp):,}".replace(",", ".") if payload.costo_clp is not None else "Sin costo"
+        if ticket.costo_clp != payload.costo_clp:
+            cambios.append(
+                TicketHistorial(
+                    ticket_id=ticket.id,
+                    usuario_id=current_user.id,
+                    accion="CAMBIO_PRECIO",
+                    campo="costo_clp",
+                    valor_anterior=costo_anterior,
+                    valor_nuevo=costo_nuevo,
+                    detalle=f"Costo modificado de {costo_anterior} a {costo_nuevo} CLP por {current_user.nombre}.",
+                )
+            )
+            ticket.costo_clp = payload.costo_clp
+
+    # 5. Días Estimados
+    if payload.dias_estimados is not None and payload.dias_estimados != ticket.dias_estimados:
+        dias_ant = f"{ticket.dias_estimados} días" if ticket.dias_estimados is not None else "No definido"
+        cambios.append(
+            TicketHistorial(
+                ticket_id=ticket.id,
+                usuario_id=current_user.id,
+                accion="CAMBIO_PLAZO",
+                campo="dias_estimados",
+                valor_anterior=dias_ant,
+                valor_nuevo=f"{payload.dias_estimados} días",
+                detalle=f"Plazo estimado modificado de {dias_ant} a {payload.dias_estimados} días por {current_user.nombre}.",
+            )
+        )
+        ticket.dias_estimados = payload.dias_estimados
+
+    # 6. Asignado a
+    if payload.asignado_a_id is not None and payload.asignado_a_id != ticket.asignado_a_id:
+        nuevo_asignado = database.scalar(
+            select(Usuario).where(Usuario.id == payload.asignado_a_id, Usuario.activo.is_(True))
+        )
+        if not nuevo_asignado:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="El nuevo usuario asignado no existe o no se encuentra activo",
+            )
+        nombre_anterior = ticket.asignado_a.nombre if ticket.asignado_a else "Sin asignar"
+        cambios.append(
+            TicketHistorial(
+                ticket_id=ticket.id,
+                usuario_id=current_user.id,
+                accion="REASIGNACION",
+                campo="asignado_a_id",
+                valor_anterior=nombre_anterior,
+                valor_nuevo=nuevo_asignado.nombre,
+                detalle=f"Responsable reasignado de {nombre_anterior} a {nuevo_asignado.nombre} por {current_user.nombre}.",
+            )
+        )
+        ticket.asignado_a_id = payload.asignado_a_id
+
+    # 7. Estado
+    if payload.estado is not None and payload.estado.strip().upper() != ticket.estado:
+        nuevo_est = payload.estado.strip().upper()
+        cambios.append(
+            TicketHistorial(
+                ticket_id=ticket.id,
+                usuario_id=current_user.id,
+                accion="CAMBIO_ESTADO",
+                campo="estado",
+                valor_anterior=ticket.estado,
+                valor_nuevo=nuevo_est,
+                detalle=f"Estado actualizado de {ticket.estado} a {nuevo_est} por {current_user.nombre}.",
+            )
+        )
+        ticket.estado = nuevo_est
+        if nuevo_est == "FINALIZADO":
+            ticket.finalizado_at = datetime.now(timezone.utc)
+        else:
+            ticket.finalizado_at = None
+
+    for h in cambios:
+        database.add(h)
+
+    ticket.updated_at = datetime.now(timezone.utc)
+    database.commit()
+    database.refresh(ticket, ["creado_por", "asignado_a", "historial"])
+
+    # Notificar por correo al creador y a los responsables si hubo modificaciones
+    if cambios:
+        detalles_str = [c.detalle for c in cambios if c.detalle]
+        extra_destinatarios = []
+        if any(c.accion == "REASIGNACION" for c in cambios) and asignado_previo_correo:
+            extra_destinatarios.append(asignado_previo_correo)
+
+        dispatch_ticket_notification(
+            ticket_id=ticket.id,
+            tipo_evento="MODIFICACION",
+            autor_nombre=current_user.nombre,
+            autor_correo=current_user.correo,
+            cambios_detalles=detalles_str,
+            extra_destinatarios=extra_destinatarios if extra_destinatarios else None,
+        )
+    return ticket
+
+
+@router.get("/tickets/{ticket_id}/historial", response_model=list[TicketHistorialOutput], tags=["Ticketera"])
+def listar_historial_cambios_ticket(
+    ticket_id: UUID,
+    database: DatabaseSession,
+    _: AdminUser,
+) -> list[TicketHistorial]:
+    """Retorna la bitácora completa de cambios y auditoría de un ticket."""
+    historial = database.scalars(
+        select(TicketHistorial)
+        .options(selectinload(TicketHistorial.usuario))
+        .where(TicketHistorial.ticket_id == ticket_id)
+        .order_by(TicketHistorial.created_at.desc())
+    ).all()
+    return list(historial)
+
 
 
 

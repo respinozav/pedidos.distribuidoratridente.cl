@@ -577,5 +577,64 @@ class CamilaLog(Base):
     )
 
 
+class Ticket(Base):
+    __tablename__ = "tickets"
+    __table_args__ = (
+        Index("ix_tickets_estado", "estado"),
+        Index("ix_tickets_tipo", "tipo"),
+        Index("ix_tickets_asignado_a_id", "asignado_a_id"),
+        Index("ix_tickets_created_at", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    codigo: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    titulo: Mapped[str] = mapped_column(String(200), nullable=False)
+    descripcion: Mapped[str] = mapped_column(Text, nullable=False)
+    tipo: Mapped[str] = mapped_column(String(20), nullable=False)  # 'BUG' | 'MEJORA'
+    costo_clp: Mapped[Decimal | None] = mapped_column(Numeric(12, 0), nullable=True)
+    dias_estimados: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    estado: Mapped[str] = mapped_column(String(30), default="ASIGNADO", nullable=False)  # 'ASIGNADO' | 'PRUEBAS_QA' | 'FINALIZADO'
+    urgente: Mapped[bool] = mapped_column(Boolean, default=False)
+    creado_por_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("usuarios.id"), nullable=True)
+    asignado_a_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("usuarios.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    finalizado_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    creado_por: Mapped[Usuario | None] = relationship("Usuario", foreign_keys=[creado_por_id])
+    asignado_a: Mapped[Usuario] = relationship("Usuario", foreign_keys=[asignado_a_id])
+    historial: Mapped[list["TicketHistorial"]] = relationship(
+        "TicketHistorial",
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        order_by="TicketHistorial.created_at.desc()",
+    )
+
+
+class TicketHistorial(Base):
+    __tablename__ = "ticket_historial"
+    __table_args__ = (
+        Index("ix_ticket_historial_ticket_id", "ticket_id"),
+        Index("ix_ticket_historial_created_at", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False)
+    usuario_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("usuarios.id", ondelete="SET NULL"), nullable=True)
+    accion: Mapped[str] = mapped_column(String(50), nullable=False)
+    campo: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    valor_anterior: Mapped[str | None] = mapped_column(Text, nullable=True)
+    valor_nuevo: Mapped[str | None] = mapped_column(Text, nullable=True)
+    detalle: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    ticket: Mapped["Ticket"] = relationship("Ticket", back_populates="historial")
+    usuario: Mapped[Usuario | None] = relationship("Usuario", foreign_keys=[usuario_id])
+
+
+
+
 
 

@@ -1,6 +1,6 @@
 import React, { Component, StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Activity, AlertCircle, Bell, Bot, Boxes, Briefcase, Calculator, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, DollarSign, Eye, FileText, FolderTree, HelpCircle, KeyRound, LayoutDashboard, LogOut, Mail, MapPin, Megaphone, Menu, Mic, MicOff, Minus, Package, Pencil, Plus, RotateCcw, Save, Search, Send, Settings, ShoppingBag, SlidersHorizontal, Sparkles, Trash2, TrendingUp, User, Users, Video, X } from "lucide-react";
+import { Activity, AlertCircle, Bell, Bot, Boxes, Briefcase, Calculator, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, DollarSign, Eye, FileText, FolderTree, HelpCircle, KeyRound, LayoutDashboard, LogOut, Mail, MapPin, Megaphone, Menu, Mic, MicOff, Minus, Package, Pencil, Plus, RotateCcw, Save, Search, Send, Settings, ShoppingBag, SlidersHorizontal, Sparkles, Ticket, Trash2, TrendingUp, User, Users, Video, X } from "lucide-react";
 import "bootstrap/dist/css/bootstrap.min.css";
 import "./styles.css";
 import Swal from "sweetalert2";
@@ -12,6 +12,7 @@ import SessionLogs from "./pages/admin/SessionLogs";
 import CamilaLogs from "./pages/admin/CamilaLogs";
 import PublicidadManager from "./pages/admin/PublicidadManager";
 import CotizadorManager from "./pages/admin/CotizadorManager";
+import TicketeraManager from "./pages/admin/TicketeraManager";
 import AdminAccount from "./pages/admin/AdminAccount";
 import PromoBannerCarousel from "./components/PromoBannerCarousel";
 import ProductImageLightbox from "./components/ProductImageLightbox";
@@ -2343,6 +2344,7 @@ const [loading, setLoading] = useState(true);
   const [section, setSection] = useState(initialDefaultSection);
   const [configurationOpen, setConfigurationOpen] = useState(false);
   const [ordersSubmenuOpen, setOrdersSubmenuOpen] = useState(false);
+  const [ticketsSubmenuOpen, setTicketsSubmenuOpen] = useState(false);
   const [initialOpenCrearPedidoVoz, setInitialOpenCrearPedidoVoz] = useState(false);
 
   useEffect(() => {
@@ -2546,6 +2548,7 @@ const [loading, setLoading] = useState(true);
     [DollarSign, "Créditos", "credits", true],
     [Megaphone, "Publicidad", "publicidad", true],
     [Calculator, "Cotizador", "cotizador", true],
+    ...(isAdmin ? [[Ticket, "Ticketera", "ticketera", true]] : []),
     ...(isAdmin ? [[Bot, "Agente Tridente IA", "ia_agent", true]] : []),
     [HelpCircle, "Tutoriales y FAQ", "faq", true],
   ];
@@ -2591,6 +2594,7 @@ const [loading, setLoading] = useState(true);
                         setSection("orders");
                       }
                       setConfigurationOpen(false);
+                      setTicketsSubmenuOpen(false);
                     }}
                   >
                     <Icon size={19} />
@@ -2633,6 +2637,67 @@ const [loading, setLoading] = useState(true);
                 </div>
               );
             }
+            if (key === "ticketera") {
+              const isTicketsActive =
+                activeSection === "ticketera" ||
+                activeSection === "tickets_mis_tickets" ||
+                activeSection === "tickets_historial";
+              const isSubmenuOpen = ticketsSubmenuOpen || isTicketsActive;
+              return (
+                <div key={label} className="sidebar-configuration">
+                  <button
+                    className={isTicketsActive ? "active" : ""}
+                    onClick={() => {
+                      setTicketsSubmenuOpen((current) => !current);
+                      if (!isTicketsActive) {
+                        setSection("tickets_mis_tickets");
+                      }
+                      setConfigurationOpen(false);
+                      setOrdersSubmenuOpen(false);
+                    }}
+                  >
+                    <Icon size={19} />
+                    <span>Ticketera</span>
+                    <ChevronDown
+                      size={15}
+                      className="ms-auto"
+                      style={{
+                        transform: isSubmenuOpen ? "rotate(180deg)" : "none",
+                        transition: "transform 0.2s ease",
+                      }}
+                    />
+                  </button>
+                  {isSubmenuOpen && (
+                    <div className="sidebar-submenu">
+                      <button
+                        className={
+                          activeSection === "tickets_mis_tickets" || activeSection === "ticketera"
+                            ? "active"
+                            : ""
+                        }
+                        onClick={() => {
+                          setSection("tickets_mis_tickets");
+                          setMenuOpen(false);
+                        }}
+                      >
+                        <Ticket size={17} />
+                        <span>Mis Tickets</span>
+                      </button>
+                      <button
+                        className={activeSection === "tickets_historial" ? "active" : ""}
+                        onClick={() => {
+                          setSection("tickets_historial");
+                          setMenuOpen(false);
+                        }}
+                      >
+                        <Clock size={17} />
+                        <span>Historial de Tickets</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
             return (
               <button
                 key={label}
@@ -2642,6 +2707,7 @@ const [loading, setLoading] = useState(true);
                   setSection(key);
                   setConfigurationOpen(false);
                   setOrdersSubmenuOpen(false);
+                  setTicketsSubmenuOpen(false);
                   setMenuOpen(false);
                 }}
               >
@@ -2667,7 +2733,11 @@ const [loading, setLoading] = useState(true);
                     ? "active"
                     : ""
                 }
-                onClick={() => setConfigurationOpen((current) => !current)}
+                onClick={() => {
+                  setConfigurationOpen((current) => !current);
+                  setOrdersSubmenuOpen(false);
+                  setTicketsSubmenuOpen(false);
+                }}
               >
                 <Settings size={19} />
                 <span>Configuración</span>
@@ -2827,6 +2897,14 @@ const [loading, setLoading] = useState(true);
       ) : activeSection === "cotizador" ? (
         <section className="admin-workspace">
           <CotizadorManager />
+        </section>
+      ) : (isAdmin && (activeSection === "ticketera" || activeSection === "tickets_mis_tickets" || activeSection === "tickets_historial")) ? (
+        <section className="admin-workspace">
+          <TicketeraManager
+            activeSection={activeSection}
+            onNavigate={setSection}
+            currentAdmin={adminProfile}
+          />
         </section>
       ) : activeSection === "ia_agent" ? (
         <section className="admin-workspace">
