@@ -281,7 +281,10 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
         loadHistorial();
       }
     } catch (err) {
-      const detail = err.response?.data?.detail || "No fue posible crear el ticket";
+      const rawDetail = err.response?.data?.detail;
+      const detail = typeof rawDetail === "string" 
+        ? rawDetail 
+        : (rawDetail ? JSON.stringify(rawDetail) : "No fue posible crear el ticket");
       Swal.fire("Error", detail, "error");
     } finally {
       setCreating(false);
