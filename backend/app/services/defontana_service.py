@@ -74,7 +74,7 @@ def _is_address_error(err_str: str | None) -> bool:
 class DefontanaService:
     def __init__(self) -> None:
         self.settings = get_settings()
-        self.base_url = (self.settings.defontana_api_base_url or "https://replapi.defontana.com").rstrip("/")
+        self.base_url = (self.settings.defontana_api_base_url or "https://api.defontana.com").rstrip("/")
         self.client_id = self.settings.defontana_client_id
         self.company_id = self.settings.defontana_company_id
         self.user = self.settings.defontana_api_user
