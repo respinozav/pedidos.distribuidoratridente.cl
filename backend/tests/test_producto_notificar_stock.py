@@ -6,8 +6,19 @@ from decimal import Decimal
 from pydantic import ValidationError
 
 from app.models.entities import Categoria, Producto
-from app.schemas.dto import ProductInput, ProductOutput
-from app.controllers.routes import create_product, update_product, list_stock_alert_products
+from app.schemas.dto import (
+    ProductInput,
+    ProductOutput,
+    ProductStockUpdateItem,
+    ProductStockBatchInput,
+)
+from app.controllers.routes import (
+    create_product,
+    update_product,
+    list_stock_alert_products,
+    update_single_product_stock,
+    update_batch_product_stock,
+)
 from app.core.database import SessionLocal
 
 
@@ -223,9 +234,90 @@ def test_stock_alert_query():
         db.close()
 
 
+def test_stock_update_single_and_batch():
+    db = SessionLocal()
+    admin_mock = type("AdminMock", (), {"id": uuid.uuid4(), "rol": "ADMINISTRADOR"})()
+    cat = db.query(Categoria).first()
+    if not cat:
+        db.close()
+        return
+
+    uid1 = uuid.uuid4().hex[:6]
+    uid2 = uuid.uuid4().hex[:6]
+    p1 = Producto(
+        categoria_id=cat.id,
+        codigo=f"TK_STK_{uid1}",
+        nombre=f"PRODUCTO STOCK TEST {uid1}",
+        precio=Decimal("1500"),
+        cantidad=0,
+        notificar_stock=True,
+        stock_notificacion=10,
+        activo=True,
+    )
+    p2 = Producto(
+        categoria_id=cat.id,
+        codigo=f"TK_STK_{uid2}",
+        nombre=f"PRODUCTO STOCK TEST {uid2}",
+        precio=Decimal("2000"),
+        cantidad=5,
+        notificar_stock=True,
+        stock_notificacion=15,
+        activo=True,
+    )
+    db.add(p1)
+    db.add(p2)
+    db.commit()
+    db.refresh(p1)
+    db.refresh(p2)
+
+    try:
+        # 1. Probar agregar stock individualmente (0 + 20 = 20)
+        res_add = update_single_product_stock(
+            p1.id,
+            ProductStockUpdateItem(producto_id=p1.id, tipo_ajuste="AGREGAR", cantidad=20),
+            db,
+            admin_mock,
+        )
+        assert res_add.cantidad == 20, f"Debe sumar 20 unidades, se obtuvo {res_add.cantidad}"
+
+        # 2. Probar fijar stock exacto individualmente (fijar en 35)
+        res_fijar = update_single_product_stock(
+            p1.id,
+            ProductStockUpdateItem(producto_id=p1.id, tipo_ajuste="FIJAR", cantidad=35),
+            db,
+            admin_mock,
+        )
+        assert res_fijar.cantidad == 35, f"Debe fijar a 35 unidades, se obtuvo {res_fijar.cantidad}"
+
+        # 3. Probar actualización por lote (p1 sumar 10 -> 45, p2 fijar a 50)
+        batch_input = ProductStockBatchInput(
+            cambios=[
+                ProductStockUpdateItem(producto_id=p1.id, tipo_ajuste="AGREGAR", cantidad=10),
+                ProductStockUpdateItem(producto_id=p2.id, tipo_ajuste="FIJAR", cantidad=50),
+            ]
+        )
+        res_batch = update_batch_product_stock(batch_input, db, admin_mock)
+        assert len(res_batch) == 2, f"Debe retornar 2 productos actualizados, se obtuvo {len(res_batch)}"
+
+        db.refresh(p1)
+        db.refresh(p2)
+        assert p1.cantidad == 45, f"p1 debe tener 45 uds, tiene {p1.cantidad}"
+        assert p2.cantidad == 50, f"p2 debe tener 50 uds, tiene {p2.cantidad}"
+
+    finally:
+        try:
+            db.delete(p1)
+            db.delete(p2)
+            db.commit()
+        except Exception:
+            pass
+        db.close()
+
+
 if __name__ == "__main__":
     test_product_input_validation()
     test_product_crud_stock_notification()
     test_stock_alert_query()
+    test_stock_update_single_and_batch()
     print(">>> test_producto_notificar_stock PASSED! <<<")
 
