@@ -3637,8 +3637,57 @@ table.table tbody tr:hover {
 
 /* Modal de alertas de stock */
 .stock-alert-modal {
-  max-width: 720px !important;
+  max-width: 1050px !important;
+  width: 96%;
+}
+
+.stock-alert-toolbar {
+  align-items: center;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+}
+
+.stock-alert-search-wrap {
+  align-items: center;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  display: flex;
+  flex: 1;
+  gap: 0.5rem;
+  max-width: 360px;
+  min-width: 220px;
+  padding: 0.35rem 0.65rem;
+}
+
+.stock-alert-search-wrap input {
+  background: transparent;
+  border: none;
+  font-size: 0.84rem;
+  outline: none;
   width: 100%;
+}
+
+.stock-global-mode-wrap {
+  align-items: center;
+  display: flex;
+  gap: 0.5rem;
+}
+
+.stock-row-modified {
+  background-color: #f0fdf4 !important;
+}
+
+.stock-row-saved {
+  background-color: #ecfdf5 !important;
+  transition: background-color 0.5s ease;
 }
 
 .stock-alert-empty-state {

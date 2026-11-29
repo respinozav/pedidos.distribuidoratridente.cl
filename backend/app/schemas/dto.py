@@ -116,6 +116,16 @@ class ProductPage(BaseModel):
     page_size: int
 
 
+class ProductStockUpdateItem(BaseModel):
+    producto_id: UUID
+    tipo_ajuste: str = Field(default="FIJAR", pattern="^(FIJAR|AGREGAR)$")
+    cantidad: int = Field(ge=0)
+
+
+class ProductStockBatchInput(BaseModel):
+    cambios: list[ProductStockUpdateItem] = Field(..., min_length=1)
+
+
 class AddressInput(BaseModel):
     direccion: str = Field(min_length=3)
     comuna: str | None = Field(default=None, max_length=100)
