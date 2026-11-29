@@ -1057,30 +1057,49 @@ def update_batch_product_stock(
 
 @router.post("/productos", response_model=ProductOutput, status_code=status.HTTP_201_CREATED, tags=["Productos"])
 def create_product(payload: ProductInput, database: DatabaseSession, _: AdminUser) -> Producto:
-    duplicate = database.scalar(select(Producto.id).where(func.lower(Producto.codigo) == payload.codigo.lower()))
-    if duplicate:
-        raise HTTPException(status.HTTP_409_CONFLICT, "El código de producto ya existe")
+    if payload.codigo:
+        duplicate = database.scalar(select(Producto.id).where(func.lower(Producto.codigo) == payload.codigo.lower()))
+        if duplicate:
+            raise HTTPException(status.HTTP_409_CONFLICT, "El código de producto ya existe")
 
     category = database.scalar(select(Categoria).where(Categoria.id == payload.categoria_id))
     category_name = category.nombre if category else None
 
-    # Sincronizar producto con Defontana si está configurado
+    # Defontana gobierna la asignación del código del producto
     defontana_service = DefontanaService()
+    assigned_code = payload.codigo
     if defontana_service.is_configured():
-        ok, err = defontana_service.sync_product(
-            code=payload.codigo,
+        ok, df_code, err = defontana_service.create_product(
             name=payload.nombre,
             price=payload.precio,
             category_name=category_name,
+            code=payload.codigo,
         )
-        if not ok:
-            logger.error("Defontana rechazó la creación del producto %s: %s", payload.codigo, err)
+        if not ok or not df_code:
+            logger.error("Defontana rechazó la creación del producto '%s': %s", payload.nombre, err)
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 f"Defontana no aceptó la creación del producto: {err}",
             )
+        assigned_code = df_code
+    else:
+        # Fallback para entorno de desarrollo local sin Defontana configurado
+        if not assigned_code:
+            count = database.scalar(select(func.count(Producto.id))) or 0
+            assigned_code = f"AUTO-{count + 1}"
+            while database.scalar(select(Producto.id).where(Producto.codigo == assigned_code)):
+                count += 1
+                assigned_code = f"AUTO-{count + 1}"
+
+    # Validar que el código asignado no colisione localmente
+    duplicate_assigned = database.scalar(
+        select(Producto.id).where(func.lower(Producto.codigo) == assigned_code.lower())
+    )
+    if duplicate_assigned:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"El código '{assigned_code}' ya existe en el sistema local")
 
     product_data = payload.model_dump()
+    product_data["codigo"] = assigned_code
     if product_data.get("imagen_url"):
         product_data["imagen_url"] = optimize_product_image_base64(
             product_data["imagen_url"], category_name=category_name
@@ -1102,9 +1121,9 @@ def update_product(product_id: UUID, payload: ProductInput, database: DatabaseSe
     entity = Repository(Producto, database).get(product_id)
     if not entity or entity.eliminado_at:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Producto no encontrado")
-    duplicate = database.scalar(select(Producto.id).where(func.lower(Producto.codigo) == payload.codigo.lower(), Producto.id != product_id))
-    if duplicate:
-        raise HTTPException(status.HTTP_409_CONFLICT, "El código de producto ya existe")
+
+    # El código es gobernado por Defontana y no debe ser modificado tras la creación
+    product_code = entity.codigo
 
     category = database.scalar(select(Categoria).where(Categoria.id == payload.categoria_id))
     category_name = category.nombre if category else None
@@ -1113,13 +1132,13 @@ def update_product(product_id: UUID, payload: ProductInput, database: DatabaseSe
     defontana_service = DefontanaService()
     if defontana_service.is_configured():
         ok, err = defontana_service.sync_product(
-            code=payload.codigo,
+            code=product_code,
             name=payload.nombre,
             price=payload.precio,
             category_name=category_name,
         )
         if not ok:
-            logger.error("Defontana rechazó la modificación del producto %s: %s", payload.codigo, err)
+            logger.error("Defontana rechazó la modificación del producto %s: %s", product_code, err)
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 f"Defontana no aceptó la modificación del producto: {err}",

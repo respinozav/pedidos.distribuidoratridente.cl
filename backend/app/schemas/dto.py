@@ -33,7 +33,7 @@ class CategoryOutput(CategoryInput, ORMModel):
 
 class ProductInput(BaseModel):
     categoria_id: UUID
-    codigo: str = Field(min_length=1, max_length=50)
+    codigo: str | None = Field(default=None, max_length=50)
     nombre: str = Field(min_length=2, max_length=180)
     precio: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     cantidad: int
@@ -69,8 +69,11 @@ class ProductInput(BaseModel):
 
     @field_validator("codigo")
     @classmethod
-    def normalize_code(cls, value: str) -> str:
-        return value.strip().upper()
+    def normalize_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip().upper()
+        return stripped if stripped else None
 
     @field_validator("cantidad_caja")
     @classmethod
