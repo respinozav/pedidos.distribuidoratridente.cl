@@ -75,6 +75,14 @@ def _build_ticket_email_content(
             f"El estado del ticket <strong>{html.escape(codigo)}</strong> ha sido actualizado a "
             f"<strong>{html.escape(estado_display)}</strong> por <strong>{html.escape(autor_nombre)}</strong>."
         )
+    elif tipo_evento == "COMENTARIO":
+        asunto = f"[Ticketera] [{codigo}] Nuevo Comentario: {titulo}"
+        evento_badge_text = "NUEVO COMENTARIO EN BITÁCORA"
+        evento_badge_bg = "#4f46e5"
+        intro_mensaje = (
+            f"<strong>{html.escape(autor_nombre)}</strong> ha agregado un nuevo comentario en la bitácora del ticket "
+            f"<strong>{html.escape(codigo)}</strong>."
+        )
     else:  # MODIFICACION
         asunto = f"[Ticketera] [{codigo}] Ticket Modificado: {titulo}"
         evento_badge_text = "SOLICITUD MODIFICADA"

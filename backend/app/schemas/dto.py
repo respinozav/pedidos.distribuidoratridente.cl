@@ -815,6 +815,15 @@ class TicketUpdateEstadoInput(BaseModel):
     estado: str = Field(..., pattern="^(ASIGNADO|PRUEBAS_QA|FINALIZADO)$")
 
 
+class TicketComentarioInput(BaseModel):
+    comentario: str = Field(..., min_length=1, max_length=3000)
+
+
+class TicketPdfExportInput(BaseModel):
+    ticket_ids: list[UUID] = Field(..., min_length=1)
+    titulo: str = "Reporte de Solicitudes y Tickets"
+
+
 class TicketUsuarioOutput(ORMModel):
     id: UUID
     nombre: str
