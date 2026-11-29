@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import { createPortal } from "react-dom";
 import {
   Bell,
   AlertTriangle,
@@ -426,10 +427,10 @@ export default function StockAlertBell({ initialProducts = null }) {
         </div>
       )}
 
-      {/* Modal interactivo con listado, edición, adición y guardado de stock */}
-      {modalOpen && (
+      {/* Modal interactivo con listado, edición, adición y guardado de stock (Renderizado via Portal al body) */}
+      {modalOpen && typeof document !== "undefined" && createPortal(
         <div
-          className="modal-backdrop-custom"
+          className="modal-backdrop-custom stock-alert-backdrop"
           role="presentation"
           onClick={() => setModalOpen(false)}
         >
@@ -439,7 +440,6 @@ export default function StockAlertBell({ initialProducts = null }) {
             aria-modal="true"
             aria-labelledby="stock-alert-title"
             onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: "1050px", width: "96%" }}
           >
             <header>
               <div>
@@ -820,7 +820,8 @@ export default function StockAlertBell({ initialProducts = null }) {
               </div>
             </footer>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
