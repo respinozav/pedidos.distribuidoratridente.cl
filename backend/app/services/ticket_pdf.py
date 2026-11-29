@@ -23,7 +23,47 @@ from app.models.entities import Ticket
 
 logger = logging.getLogger(__name__)
 
+ROUND_LOGO_PATH = Path(__file__).resolve().parents[2] / "assets" / "logo_redondo_tridente.png"
 LOGO_PATH = Path(__file__).resolve().parents[2] / "assets" / "logo_tridente.png"
+
+
+def _crear_logo_redondo_stream(diametro_px: int = 256) -> BytesIO | None:
+    """Prepara y recorta en memoria el logo corporativo con una máscara circular perfecta anti-alias."""
+    source_path = None
+    for p in [ROUND_LOGO_PATH, LOGO_PATH]:
+        if p.exists():
+            source_path = p
+            break
+    if not source_path:
+        return None
+    try:
+        from PIL import Image as PILImage, ImageDraw
+        im = PILImage.open(source_path).convert("RGBA")
+
+        # Recortar al cuadrado central si no lo es
+        min_dim = min(im.size)
+        left = (im.width - min_dim) // 2
+        top = (im.height - min_dim) // 2
+        im_square = im.crop((left, top, left + min_dim, top + min_dim))
+        im_square = im_square.resize((diametro_px, diametro_px), PILImage.Resampling.LANCZOS)
+
+        # Máscara circular con doble resolución para suavizado de bordes (anti-aliasing)
+        mask = PILImage.new("L", (diametro_px * 2, diametro_px * 2), 0)
+        draw = ImageDraw.Draw(mask)
+        draw.ellipse((0, 0, diametro_px * 2, diametro_px * 2), fill=255)
+        mask = mask.resize((diametro_px, diametro_px), PILImage.Resampling.LANCZOS)
+
+        # Fondo transparente
+        output = PILImage.new("RGBA", (diametro_px, diametro_px), (255, 255, 255, 0))
+        output.paste(im_square, (0, 0), mask)
+
+        bio = BytesIO()
+        output.save(bio, format="PNG")
+        bio.seek(0)
+        return bio
+    except Exception as e:
+        logger.warning("Error al preparar logo redondo en memoria: %s", e)
+        return None
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -264,13 +304,16 @@ def generar_reporte_tickets_pdf(
         Paragraph(f"<b>Total registros:</b> {len(tickets)} ticket(s)", style_meta_right),
     ]
 
-    # Logo opcional si existe en el sistema
+    # Logo redondo corporativo en memoria
     logo_cell = ""
-    if LOGO_PATH.exists():
+    logo_stream = _crear_logo_redondo_stream(diametro_px=256)
+    if logo_stream:
         try:
-            img = Image(str(LOGO_PATH), width=32 * mm, height=14 * mm)
+            # Diámetro cuadrado 20mm x 20mm para garantizar proporción 100% circular
+            img = Image(logo_stream, width=20 * mm, height=20 * mm)
             logo_cell = img
-        except Exception:
+        except Exception as e_img:
+            logger.warning("No se pudo cargar el logo redondo en PDF: %s", e_img)
             logo_cell = ""
 
     header_data = [
@@ -281,7 +324,7 @@ def generar_reporte_tickets_pdf(
         ]
     ]
 
-    header_table = Table(header_data, colWidths=[36 * mm, 140 * mm, 91 * mm])
+    header_table = Table(header_data, colWidths=[24 * mm, 150 * mm, 93 * mm])
     header_table.setStyle(
         TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -403,6 +446,84 @@ def generar_reporte_tickets_pdf(
     main_table = Table(table_data, colWidths=col_widths, repeatRows=1)
     main_table.setStyle(TableStyle(t_style))
     story.append(main_table)
+
+    story.append(Spacer(1, 4 * mm))
+
+    # 3. CONSOLIDADO Y TOTAL DEL TRABAJO REALIZADO (SUMA DE $ DE LAS TAREAS)
+    total_costo = sum(int(t.costo_clp or 0) for t in tickets)
+    total_tareas = len(tickets)
+    total_mejoras = sum(1 for t in tickets if t.tipo == "MEJORA")
+    total_bugs = sum(1 for t in tickets if t.tipo == "BUG")
+    costo_formateado = f"${total_costo:,.0f}".replace(",", ".")
+
+    summary_left = [
+        Paragraph(
+            "<b>CONSOLIDADO DE ACTIVIDADES Y TAREAS</b>",
+            ParagraphStyle(
+                "SumTitle",
+                parent=styles["Normal"],
+                fontName="Helvetica-Bold",
+                fontSize=9,
+                textColor=colors.HexColor("#0f172a"),
+                leading=12,
+            ),
+        ),
+        Paragraph(
+            f"Total de tareas en reporte: <b>{total_tareas}</b> "
+            f"({total_mejoras} {'Mejora' if total_mejoras == 1 else 'Mejoras'} · "
+            f"{total_bugs} {'Bug / Falla' if total_bugs == 1 else 'Bugs / Fallas'})",
+            ParagraphStyle(
+                "SumDesc",
+                parent=styles["Normal"],
+                fontName="Helvetica",
+                fontSize=8,
+                textColor=colors.HexColor("#64748b"),
+                leading=11,
+            ),
+        ),
+    ]
+
+    summary_right = [
+        Paragraph(
+            "<font color='#64748b' size='7.5'><b>TOTAL DEL TRABAJO REALIZADO</b></font>",
+            ParagraphStyle(
+                "SumCostLabel",
+                parent=styles["Normal"],
+                fontName="Helvetica-Bold",
+                fontSize=7.5,
+                textColor=colors.HexColor("#64748b"),
+                alignment=TA_RIGHT,
+                leading=10,
+            ),
+        ),
+        Paragraph(
+            f"<b><font size='13' color='#0f172a'>{costo_formateado}</font> <font size='8.5' color='#0284c7'>CLP</font></b>",
+            ParagraphStyle(
+                "SumCostVal",
+                parent=styles["Normal"],
+                fontName="Helvetica-Bold",
+                fontSize=13,
+                textColor=colors.HexColor("#0f172a"),
+                alignment=TA_RIGHT,
+                leading=16,
+            ),
+        ),
+    ]
+
+    summary_table = Table([[summary_left, summary_right]], colWidths=[157 * mm, 110 * mm])
+    summary_table.setStyle(
+        TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+            ("BOX", (0, 0), (-1, -1), 1, colors.HexColor("#cbd5e1")),
+            ("LINELEFT", (1, 0), (1, 0), 1, colors.HexColor("#e2e8f0")),
+        ])
+    )
+    story.append(summary_table)
 
     doc.build(story, canvasmaker=NumberedCanvas)
     return buffer.getvalue()
