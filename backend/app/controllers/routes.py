@@ -1069,7 +1069,9 @@ def get_next_product_code(database: DatabaseSession, defontana_service: Defontan
         if c and str(c).strip().isdigit():
             num = int(str(c).strip())
             numeric_codes.add(num)
-            if num > max_num:
+            # Solo considerar correlativos secuenciales del catalogo (< 1.000.000)
+            # para evitar que códigos de barra (EAN/GTIN/DUN de 8+ dígitos) distorsionen la secuencia.
+            if num < 1_000_000 and num > max_num:
                 max_num = num
 
     candidate_num = max_num + 1 if max_num > 0 else 1

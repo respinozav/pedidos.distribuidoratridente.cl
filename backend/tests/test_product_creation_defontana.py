@@ -190,11 +190,45 @@ def test_defontana_service_create_product_sends_assigned_code_and_extracts_respo
         assert captured_payload["name"] == "DETERGENTE LIQUIDO 3L"
         assert captured_payload["price"] == 4990.0
         assert captured_payload["unit"] == "UN"
+        assert captured_payload["category"] == "LIMPIEZA"  # Categoría en string para Defontana ERP
+        assert captured_payload["categoryName"] == "LIMPIEZA"
+        assert captured_payload["categoria"] == "LIMPIEZA"
         assert captured_payload["categoryID"] == 42
         assert captured_payload["isService"] is False
         assert captured_payload["usaLotes"] is False
 
     print("  [OK] test_defontana_service_create_product_sends_assigned_code_and_extracts_response")
+
+
+def test_get_next_product_code_ignores_high_barcodes():
+    """Valida que get_next_product_code ignore códigos EAN/barra (> 1.000.000) y continúe la secuencia correlativa normal."""
+    from app.controllers.routes import get_next_product_code
+
+    mock_db = MagicMock()
+    # Simular que en la BD existen códigos normales (20, 715) y códigos de barra (14020211, 780123456789)
+    mock_db.scalars.return_value.all.return_value = ["20", "714", "715", "14020211", "780123456789"]
+    mock_db.scalar.return_value = None  # No hay colisión local con '716'
+
+    next_code = get_next_product_code(mock_db, defontana_service=None)
+    assert next_code == "716", f"Esperado 716 pero obtuvo {next_code} (no debe saltar a 14020212 por código de barra)"
+    print("  [OK] test_get_next_product_code_ignores_high_barcodes")
+
+
+def test_defontana_service_create_product_fails_on_connection_error():
+    """Valida regla de cero tolerancia: ante fallo de conexión/auth con Defontana, create_product reporta error y no enmascara."""
+    service = DefontanaService()
+    with patch.object(service, "is_configured", return_value=True), \
+         patch.object(service, "save_product", side_effect=Exception("Login failed: invalid password")):
+        ok, assigned_code, err = service.create_product(
+            name="TEST CONEXION FALLIDA",
+            price=Decimal("1000"),
+            category_name="CONFITES",
+            code="716",
+        )
+        assert ok is False
+        assert assigned_code is None
+        assert "Login failed" in err
+    print("  [OK] test_defontana_service_create_product_fails_on_connection_error")
 
 
 def test_defontana_service_create_product_requires_code():
@@ -247,4 +281,6 @@ if __name__ == "__main__":
     test_defontana_service_create_product_sends_assigned_code_and_extracts_response()
     test_defontana_service_create_product_requires_code()
     test_defontana_service_create_product_handles_rejection()
+    test_get_next_product_code_ignores_high_barcodes()
+    test_defontana_service_create_product_fails_on_connection_error()
     print("\n¡TODAS LAS PRUEBAS DE CREACION DE PRODUCTO GOBERNADA POR DEFONTANA PASARON CON EXITO!\n")
