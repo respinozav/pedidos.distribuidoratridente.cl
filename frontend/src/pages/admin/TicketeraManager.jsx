@@ -11,16 +11,20 @@ import {
   ChevronUp,
   Clock,
   DollarSign,
+  Download,
   Edit3,
   Eye,
+  FileText,
   Filter,
   History,
   LifeBuoy,
+  MessageSquare,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   Sparkles,
   Tag,
   Ticket,
@@ -121,6 +125,13 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
   const [selectedTicket, setSelectedTicket] = useState(null);
   const [modalDetalleOpen, setModalDetalleOpen] = useState(false);
   const [updatingEstado, setUpdatingEstado] = useState(false);
+
+  // Estado para exportación a PDF
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  // Estados para comentarios en tickets
+  const [nuevoComentario, setNuevoComentario] = useState({});
+  const [enviandoComentario, setEnviandoComentario] = useState({});
 
   // Cargar administradores
   async function loadAdministradores() {
@@ -441,6 +452,92 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
     setModalDetalleOpen(true);
   }
 
+  // Exportar a PDF según los tickets actualmente mostrados
+  async function handleExportarPdf() {
+    if (ticketsMostrados.length === 0) {
+      Swal.fire("Atención", "No hay tickets visibles para exportar según los filtros aplicados.", "info");
+      return;
+    }
+    setExportingPdf(true);
+    try {
+      const payload = {
+        ticket_ids: ticketsMostrados.map((t) => t.id),
+        titulo: tab === "mis_tickets" ? "Reporte de Mis Tickets Asignados" : "Reporte General de Tickets",
+      };
+      const res = await api.post("/tickets/pdf", payload, { responseType: "blob" });
+      const blob = new Blob([res.data], { type: "application/pdf" });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const fechaStr = new Date().toISOString().slice(0, 10);
+      a.download = `reporte_tickets_${fechaStr}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error("Error al exportar PDF:", err);
+      Swal.fire("Error", "No fue posible generar el reporte en PDF.", "error");
+    } finally {
+      setExportingPdf(false);
+    }
+  }
+
+  // Agregar comentario en auditoría del ticket
+  async function handleAgregarComentario(ticketId) {
+    const texto = (nuevoComentario[ticketId] || "").trim();
+    if (!texto) {
+      Swal.fire("Atención", "Por favor ingresa un comentario.", "warning");
+      return;
+    }
+    setEnviandoComentario((prev) => ({ ...prev, [ticketId]: true }));
+    try {
+      const res = await api.post(`/tickets/${ticketId}/comentarios`, { comentario: texto });
+      const nuevoItem = res.data;
+
+      const updateList = (prevList) =>
+        prevList.map((t) => {
+          if (t.id === ticketId) {
+            const currentHist = t.historial || [];
+            return {
+              ...t,
+              historial: [nuevoItem, ...currentHist],
+            };
+          }
+          return t;
+        });
+
+      setMisTickets(updateList);
+      setHistorialTickets(updateList);
+      if (selectedTicket && selectedTicket.id === ticketId) {
+        setSelectedTicket((prev) => ({
+          ...prev,
+          historial: [nuevoItem, ...(prev.historial || [])],
+        }));
+      }
+
+      setNuevoComentario((prev) => ({ ...prev, [ticketId]: "" }));
+
+      const Toast = Swal.mixin({
+        toast: true,
+        position: "top-end",
+        showConfirmButton: false,
+        timer: 2000,
+        timerProgressBar: true,
+      });
+      Toast.fire({
+        icon: "success",
+        title: "Comentario agregado a la auditoría",
+      });
+    } catch (err) {
+      const rawDetail = err.response?.data?.detail;
+      const detail = typeof rawDetail === "string" ? rawDetail : "No fue posible registrar el comentario";
+      Swal.fire("Error", detail, "error");
+    } finally {
+      setEnviandoComentario((prev) => ({ ...prev, [ticketId]: false }));
+    }
+  }
+
   // Filtrado por estado en Mis Tickets y por término de búsqueda
   const ticketsMostrados = useMemo(() => {
     let list = [];
@@ -486,6 +583,23 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
           <h1>Ticketera</h1>
         </div>
         <div className="topbar-actions">
+          {/* Botón Exportar PDF */}
+          <button
+            type="button"
+            className="btn btn-outline-danger d-inline-flex align-items-center gap-1"
+            onClick={handleExportarPdf}
+            disabled={exportingPdf || ticketsMostrados.length === 0}
+            title="Descargar reporte en PDF con los tickets visibles y filtros aplicados"
+            style={{ fontWeight: 600 }}
+          >
+            {exportingPdf ? (
+              <span className="spinner-border spinner-border-sm me-1" role="status" />
+            ) : (
+              <FileText size={16} />
+            )}
+            <span>{exportingPdf ? "Generando..." : "Exportar PDF"}</span>
+          </button>
+
           <button
             type="button"
             className="btn btn-primary d-inline-flex align-items-center gap-2"
@@ -1126,6 +1240,7 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                                   <div className="d-flex flex-column gap-2">
                                     {historialCompleto.map((item, idx) => {
                                       const isCreacion = item.accion === "CREACION";
+                                      const isComentario = item.accion === "COMENTARIO";
                                       const isPrecio = item.accion === "CAMBIO_PRECIO";
                                       const isEstado = item.accion === "CAMBIO_ESTADO";
                                       const isReasig = item.accion === "REASIGNACION";
@@ -1135,6 +1250,9 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                                       if (isCreacion) {
                                         badgeBg = "#eff6ff";
                                         badgeColor = "#1d4ed8";
+                                      } else if (isComentario) {
+                                        badgeBg = "#e0e7ff";
+                                        badgeColor = "#4338ca";
                                       } else if (isPrecio) {
                                         badgeBg = "#f0fdf4";
                                         badgeColor = "#15803d";
@@ -1150,11 +1268,15 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                                         <div
                                           key={item.id || idx}
                                           className="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center p-2 rounded"
-                                          style={{ backgroundColor: "#f8fafc", fontSize: "0.82rem" }}
+                                          style={{
+                                            backgroundColor: isComentario ? "#f5f3ff" : "#f8fafc",
+                                            border: isComentario ? "1px solid #ddd6fe" : "1px solid #f1f5f9",
+                                            fontSize: "0.82rem",
+                                          }}
                                         >
                                           <div className="d-flex align-items-start gap-2 mb-1 mb-sm-0">
                                             <span
-                                              className="badge mt-1 flex-shrink-0"
+                                              className="badge mt-1 flex-shrink-0 d-inline-flex align-items-center gap-1"
                                               style={{
                                                 backgroundColor: badgeBg,
                                                 color: badgeColor,
@@ -1162,11 +1284,12 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                                                 fontSize: "0.72rem",
                                               }}
                                             >
+                                              {isComentario && <MessageSquare size={10} />}
                                               {item.accion}
                                             </span>
                                             <div>
-                                              <span className="text-dark fw-medium d-block">
-                                                {item.detalle}
+                                              <span className={`fw-medium d-block ${isComentario ? "text-dark" : "text-dark"}`}>
+                                                {isComentario ? `"${item.detalle}"` : item.detalle}
                                               </span>
                                               {item.valor_anterior && item.valor_nuevo && (
                                                 <small className="text-muted">
@@ -1180,13 +1303,48 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                                             <span>{formatDateTime(item.created_at)}</span>
                                             {item.usuario && (
                                               <span className="d-block text-secondary" style={{ fontSize: "0.72rem" }}>
-                                                Por: {item.usuario.nombre}
+                                                Por: <strong>{item.usuario.nombre}</strong>
                                               </span>
                                             )}
                                           </div>
                                         </div>
                                       );
                                     })}
+                                  </div>
+
+                                  {/* Formulario para agregar comentario rápido al ticket */}
+                                  <div className="mt-3 p-3 bg-light rounded-3 border">
+                                    <label className="form-label fw-bold small text-secondary d-flex align-items-center gap-1 mb-2">
+                                      <MessageSquare size={14} className="text-primary" />
+                                      Agregar comentario o nota técnica a la auditoría:
+                                    </label>
+                                    <div className="d-flex flex-column flex-sm-row gap-2">
+                                      <textarea
+                                        rows={2}
+                                        className="form-control form-control-sm bg-white"
+                                        placeholder="Escribe un comentario para que quede registrado en la bitácora con tu nombre y fecha..."
+                                        value={nuevoComentario[ticket.id] || ""}
+                                        onChange={(e) =>
+                                          setNuevoComentario((prev) => ({ ...prev, [ticket.id]: e.target.value }))
+                                        }
+                                      />
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm btn-primary d-inline-flex align-items-center justify-content-center gap-1 flex-shrink-0 align-self-sm-end px-3"
+                                        style={{ height: "36px", fontWeight: 600 }}
+                                        onClick={() => handleAgregarComentario(ticket.id)}
+                                        disabled={enviandoComentario[ticket.id] || !(nuevoComentario[ticket.id] || "").trim()}
+                                      >
+                                        {enviandoComentario[ticket.id] ? (
+                                          <span className="spinner-border spinner-border-sm" role="status" />
+                                        ) : (
+                                          <>
+                                            <Send size={14} />
+                                            <span>Comentar</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    </div>
                                   </div>
                               </div>
                             </td>
@@ -1801,17 +1959,78 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                       }] : [])
                     ];
                     return (
-                      <div className="d-flex flex-column gap-2" style={{ maxHeight: "240px", overflowY: "auto" }}>
-                        {historialDetalle.map((h, i) => (
-                          <div key={h.id || i} className="p-2 border rounded bg-light small">
-                            <div className="d-flex justify-content-between text-muted" style={{ fontSize: "0.75rem" }}>
-                              <span className={`badge ${h.accion === "CREACION" ? "bg-primary" : "bg-secondary"}`}>{h.accion}</span>
-                              <span>{formatFechaTicket(h.created_at)} {h.usuario ? `· ${h.usuario.nombre}` : ""}</span>
-                            </div>
-                            <div className="mt-1 text-dark">{h.detalle}</div>
+                      <>
+                        <div className="d-flex flex-column gap-2 mb-3" style={{ maxHeight: "240px", overflowY: "auto" }}>
+                          {historialDetalle.map((h, i) => {
+                            const isComentario = h.accion === "COMENTARIO";
+                            return (
+                              <div
+                                key={h.id || i}
+                                className="p-2 border rounded small"
+                                style={{
+                                  backgroundColor: isComentario ? "#f5f3ff" : "#f8fafc",
+                                  border: isComentario ? "1px solid #ddd6fe" : "1px solid #f1f5f9",
+                                }}
+                              >
+                                <div className="d-flex justify-content-between text-muted" style={{ fontSize: "0.75rem" }}>
+                                  <span
+                                    className={`badge d-inline-flex align-items-center gap-1 ${
+                                      h.accion === "CREACION"
+                                        ? "bg-primary"
+                                        : isComentario
+                                        ? "bg-indigo text-white"
+                                        : "bg-secondary"
+                                    }`}
+                                    style={isComentario ? { backgroundColor: "#4f46e5" } : {}}
+                                  >
+                                    {isComentario && <MessageSquare size={10} />}
+                                    {h.accion}
+                                  </span>
+                                  <span>{formatFechaTicket(h.created_at)} {h.usuario ? `· ${h.usuario.nombre}` : ""}</span>
+                                </div>
+                                <div className={`mt-1 ${isComentario ? "text-dark fw-medium" : "text-dark"}`}>
+                                  {isComentario ? `"${h.detalle}"` : h.detalle}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Formulario para agregar comentario rápido en Modal Detalle */}
+                        <div className="p-3 bg-light rounded-3 border">
+                          <label className="form-label fw-bold small text-secondary d-flex align-items-center gap-1 mb-2">
+                            <MessageSquare size={14} className="text-primary" />
+                            Agregar comentario a la auditoría:
+                          </label>
+                          <div className="d-flex flex-column flex-sm-row gap-2">
+                            <textarea
+                              rows={2}
+                              className="form-control form-control-sm bg-white"
+                              placeholder="Escribe un comentario..."
+                              value={nuevoComentario[selectedTicket.id] || ""}
+                              onChange={(e) =>
+                                setNuevoComentario((prev) => ({ ...prev, [selectedTicket.id]: e.target.value }))
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary d-inline-flex align-items-center justify-content-center gap-1 flex-shrink-0 align-self-sm-end px-3"
+                              style={{ height: "36px", fontWeight: 600 }}
+                              onClick={() => handleAgregarComentario(selectedTicket.id)}
+                              disabled={enviandoComentario[selectedTicket.id] || !(nuevoComentario[selectedTicket.id] || "").trim()}
+                            >
+                              {enviandoComentario[selectedTicket.id] ? (
+                                <span className="spinner-border spinner-border-sm" role="status" />
+                              ) : (
+                                <>
+                                  <Send size={14} />
+                                  <span>Comentar</span>
+                                </>
+                              )}
+                            </button>
                           </div>
-                        ))}
-                      </div>
+                        </div>
+                      </>
                     );
                   })()}
                 </div>

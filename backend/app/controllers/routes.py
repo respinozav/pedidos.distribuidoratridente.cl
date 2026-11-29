@@ -78,6 +78,8 @@ from app.schemas.dto import (
     TicketCreateInput,
     TicketUpdateInput,
     TicketUpdateEstadoInput,
+    TicketComentarioInput,
+    TicketPdfExportInput,
     TicketUsuarioOutput,
     TicketHistorialOutput,
     TicketOutput,
@@ -182,6 +184,7 @@ from app.schemas.cart import (
 from app.services.cart_service import CartService
 from app.services.asistente_pedido_service import AsistentePedidoService
 from app.services.ticket_notifications import dispatch_ticket_notification
+from app.services.ticket_pdf import generar_reporte_tickets_pdf
 
 
 router = APIRouter(prefix="/api")
@@ -3131,6 +3134,98 @@ def listar_historial_cambios_ticket(
         .order_by(TicketHistorial.created_at.desc())
     ).all()
     return list(historial)
+
+
+@router.post("/tickets/{ticket_id}/comentarios", response_model=TicketHistorialOutput, tags=["Ticketera"])
+def agregar_comentario_ticket(
+    ticket_id: UUID,
+    payload: TicketComentarioInput,
+    database: DatabaseSession,
+    current_user: AdminUser,
+) -> TicketHistorial:
+    """Registra un nuevo comentario en la auditoría y bitácora de un ticket y notifica por correo."""
+    ticket = database.scalar(
+        select(Ticket)
+        .options(
+            selectinload(Ticket.creado_por),
+            selectinload(Ticket.asignado_a),
+            selectinload(Ticket.historial).selectinload(TicketHistorial.usuario),
+        )
+        .where(Ticket.id == ticket_id)
+    )
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket no encontrado")
+
+    texto_comentario = payload.comentario.strip()
+    if not texto_comentario:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="El comentario no puede estar vacío")
+
+    comentario_historial = TicketHistorial(
+        ticket_id=ticket.id,
+        usuario_id=current_user.id,
+        accion="COMENTARIO",
+        campo=None,
+        valor_anterior=None,
+        valor_nuevo=None,
+        detalle=texto_comentario,
+    )
+    database.add(comentario_historial)
+    ticket.updated_at = datetime.now(timezone.utc)
+    database.commit()
+    database.refresh(comentario_historial, ["usuario"])
+
+    # Notificar a los involucrados (creador y asignado)
+    try:
+        dispatch_ticket_notification(
+            ticket_id=ticket.id,
+            tipo_evento="COMENTARIO",
+            autor_nombre=current_user.nombre,
+            autor_correo=current_user.correo,
+            cambios_detalles=[f'"{texto_comentario}"'],
+        )
+    except Exception as e_notif:
+        logger.warning("No se pudo enviar notificación de comentario: %s", e_notif)
+
+    return comentario_historial
+
+
+@router.post("/tickets/pdf", tags=["Ticketera"])
+def exportar_tickets_pdf(
+    payload: TicketPdfExportInput,
+    database: DatabaseSession,
+    current_user: AdminUser,
+) -> Response:
+    """Genera y descarga un reporte en PDF de los tickets especificados con formato landscape corporativo."""
+    if not payload.ticket_ids:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No se seleccionaron tickets para exportar")
+
+    tickets = database.scalars(
+        select(Ticket)
+        .options(
+            selectinload(Ticket.creado_por),
+            selectinload(Ticket.asignado_a),
+        )
+        .where(Ticket.id.in_(payload.ticket_ids))
+    ).all()
+
+    # Preservar el orden exacto de los tickets recibidos
+    ticket_map = {t.id: t for t in tickets}
+    ordered_tickets = [ticket_map[tid] for tid in payload.ticket_ids if tid in ticket_map]
+
+    pdf_bytes = generar_reporte_tickets_pdf(
+        tickets=ordered_tickets,
+        titulo_reporte=payload.titulo,
+        solicitante_nombre=current_user.nombre,
+    )
+    filename = f"reporte_tickets_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
 
 
 
