@@ -84,8 +84,8 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
   const [historialTickets, setHistorialTickets] = useState([]);
   const [loadingHistorial, setLoadingHistorial] = useState(false);
 
-  // Filtros de Historial (Por defecto ESTADO = 'ASIGNADO' según requerimiento)
-  const [filterEstado, setFilterEstado] = useState("ASIGNADO");
+  // Filtros de Historial (Por defecto TODOS para ver el historial integral)
+  const [filterEstado, setFilterEstado] = useState("TODOS");
   const [filterTipo, setFilterTipo] = useState("TODOS");
   const [filterAsignado, setFilterAsignado] = useState("");
   const [filterFechaDesde, setFilterFechaDesde] = useState("");
@@ -212,9 +212,9 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
     }));
   }
 
-  // Restablecer filtros de historial (vuelve a 'ASIGNADO' por defecto)
+  // Restablecer filtros de historial (vuelve a 'TODOS' por defecto)
   function handleResetFilters() {
-    setFilterEstado("ASIGNADO");
+    setFilterEstado("TODOS");
     setFilterTipo("TODOS");
     setFilterAsignado("");
     setFilterFechaDesde("");
@@ -235,19 +235,33 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
     setModalCrearOpen(true);
   }
 
-  // Enviar formulario de creación de ticket
+  // Enviar formulario de creación de ticket (Todos los campos son obligatorios)
   async function handleCrearTicket(e) {
     e.preventDefault();
-    if (!formTitulo.trim()) {
-      Swal.fire("Atención", "Por favor ingresa un título para el ticket", "warning");
+    if (!formTipo) {
+      Swal.fire("Atención", "El tipo de solicitud es obligatorio (Mejora o Bug).", "warning");
       return;
     }
-    if (!formDescripcion.trim()) {
-      Swal.fire("Atención", "Por favor ingresa una descripción para el ticket", "warning");
+    if (!formTitulo.trim()) {
+      Swal.fire("Atención", "El título de la solicitud es obligatorio.", "warning");
+      return;
+    }
+    const cleanCost = formCostoClp !== "" && formCostoClp !== null ? Number(String(formCostoClp).replace(/\D/g, "")) : null;
+    if (cleanCost === null || isNaN(cleanCost)) {
+      Swal.fire("Atención", "El costo del trabajo es obligatorio (ingresa un valor en CLP, puede ser 0).", "warning");
+      return;
+    }
+    const cleanDias = Number(formDiasEstimados);
+    if (!formDiasEstimados || isNaN(cleanDias) || cleanDias < 1) {
+      Swal.fire("Atención", "Los días estimados son obligatorios (mínimo 1 día).", "warning");
       return;
     }
     if (!formAsignadoA) {
-      Swal.fire("Atención", "Debes seleccionar un administrador para asignar la tarea", "warning");
+      Swal.fire("Atención", "Debes seleccionar un administrador responsable obligatorio.", "warning");
+      return;
+    }
+    if (!formDescripcion.trim()) {
+      Swal.fire("Atención", "La descripción detallada es obligatoria.", "warning");
       return;
     }
 
@@ -257,14 +271,10 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
         titulo: formTitulo.trim(),
         descripcion: formDescripcion.trim(),
         tipo: formTipo,
+        costo_clp: cleanCost,
+        dias_estimados: cleanDias,
         asignado_a_id: formAsignadoA,
       };
-
-      if (formTipo === "MEJORA") {
-        const parsedCost = formCostoClp ? Number(String(formCostoClp).replace(/\D/g, "")) : null;
-        payload.costo_clp = parsedCost && parsedCost > 0 ? parsedCost : null;
-        payload.dias_estimados = Number(formDiasEstimados) || 7;
-      }
 
       const res = await api.post("/tickets", payload);
       Swal.fire({
@@ -299,26 +309,44 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
     setEditTipo(ticket.tipo || "MEJORA");
     setEditEstado(ticket.estado || "ASIGNADO");
     setEditCostoClp(
-      ticket.costo_clp ? Number(ticket.costo_clp).toLocaleString("es-CL") : ""
+      ticket.costo_clp !== null && ticket.costo_clp !== undefined ? Number(ticket.costo_clp).toLocaleString("es-CL") : "0"
     );
     setEditDiasEstimados(ticket.dias_estimados ?? 7);
     setEditAsignadoA(ticket.asignado_a_id || "");
     setModalEditarOpen(true);
   }
 
-  // Guardar edición de ticket
+  // Guardar edición de ticket (Todos los campos son obligatorios)
   async function handleGuardarEdicion(e) {
     e.preventDefault();
+    if (!editTipo) {
+      Swal.fire("Atención", "El tipo de solicitud es obligatorio.", "warning");
+      return;
+    }
+    if (!editEstado) {
+      Swal.fire("Atención", "El estado del ticket es obligatorio.", "warning");
+      return;
+    }
     if (!editTitulo.trim()) {
       Swal.fire("Atención", "El título es obligatorio.", "warning");
       return;
     }
-    if (!editDescripcion.trim()) {
-      Swal.fire("Atención", "La descripción es obligatoria.", "warning");
+    const cleanEditCost = editCostoClp !== "" && editCostoClp !== null ? Number(String(editCostoClp).replace(/\D/g, "")) : null;
+    if (cleanEditCost === null || isNaN(cleanEditCost)) {
+      Swal.fire("Atención", "El costo del trabajo es obligatorio (ingresa un valor en CLP, puede ser 0).", "warning");
+      return;
+    }
+    const cleanEditDias = Number(editDiasEstimados);
+    if (!editDiasEstimados || isNaN(cleanEditDias) || cleanEditDias < 1) {
+      Swal.fire("Atención", "Los días estimados son obligatorios (mínimo 1 día).", "warning");
       return;
     }
     if (!editAsignadoA) {
-      Swal.fire("Atención", "Debes seleccionar un usuario asignado.", "warning");
+      Swal.fire("Atención", "Debes seleccionar un usuario asignado obligatorio.", "warning");
+      return;
+    }
+    if (!editDescripcion.trim()) {
+      Swal.fire("Atención", "La descripción es obligatoria.", "warning");
       return;
     }
 
@@ -329,17 +357,10 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
         descripcion: editDescripcion.trim(),
         tipo: editTipo,
         estado: editEstado,
+        costo_clp: cleanEditCost,
+        dias_estimados: cleanEditDias,
         asignado_a_id: editAsignadoA,
       };
-
-      if (editTipo === "MEJORA") {
-        const parsedCost = editCostoClp ? Number(String(editCostoClp).replace(/\D/g, "")) : null;
-        payload.costo_clp = parsedCost && parsedCost > 0 ? parsedCost : null;
-        payload.dias_estimados = Number(editDiasEstimados) || 7;
-      } else {
-        payload.costo_clp = null;
-        payload.dias_estimados = null;
-      }
 
       const res = await api.put(`/tickets/${editingTicket.id}`, payload);
       Swal.fire({
@@ -666,10 +687,10 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                   onChange={(e) => setFilterEstado(e.target.value)}
                   style={{ height: "36px", fontSize: "0.85rem" }}
                 >
-                  <option value="ASIGNADO">Asignado (Defecto)</option>
+                  <option value="TODOS">Todos los estados (Defecto)</option>
+                  <option value="ASIGNADO">Asignado</option>
                   <option value="PRUEBAS_QA">Pruebas QA</option>
                   <option value="FINALIZADO">Finalizado</option>
-                  <option value="TODOS">Todos los estados</option>
                 </select>
               </div>
 
@@ -815,7 +836,18 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                   ticketsMostrados.map((ticket) => {
                     const isBug = ticket.tipo === "BUG";
                     const isExpanded = !!expandedTickets[ticket.id];
-                    const historialCount = ticket.historial?.length || 0;
+                    const tieneCreacion = ticket.historial?.some((h) => h.accion === "CREACION");
+                    const historialCompleto = [
+                      ...(ticket.historial || []),
+                      ...(!tieneCreacion ? [{
+                        id: `creacion-${ticket.id}`,
+                        accion: "CREACION",
+                        created_at: ticket.created_at,
+                        usuario: ticket.creado_por,
+                        detalle: `Ticket registrado como ${ticket.tipo} con código ${ticket.codigo} asignado a ${ticket.asignado_a?.nombre || "Responsable"}.`,
+                      }] : [])
+                    ];
+                    const historialCount = historialCompleto.length;
 
                     return (
                       <React.Fragment key={ticket.id}>
@@ -1091,13 +1123,8 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                                   </button>
                                 </div>
 
-                                {historialCount === 0 ? (
-                                  <p className="text-muted small mb-0 py-2">
-                                    No hay registros de modificaciones adicionales para este ticket.
-                                  </p>
-                                ) : (
                                   <div className="d-flex flex-column gap-2">
-                                    {ticket.historial.map((item, idx) => {
+                                    {historialCompleto.map((item, idx) => {
                                       const isCreacion = item.accion === "CREACION";
                                       const isPrecio = item.accion === "CAMBIO_PRECIO";
                                       const isEstado = item.accion === "CAMBIO_ESTADO";
@@ -1161,7 +1188,6 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                                       );
                                     })}
                                   </div>
-                                )}
                               </div>
                             </td>
                           </tr>
@@ -1290,47 +1316,46 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                     />
                   </div>
 
-                  {/* Campos de Costo y Días (si es Mejora) */}
-                  {editTipo === "MEJORA" && (
-                    <div className="row g-3 mb-3">
-                      <div className="col-md-6">
-                        <label className="form-label fw-bold small text-secondary">
-                          Costo del trabajo ($ CLP)
-                        </label>
-                        <div className="input-group">
-                          <span className="input-group-text">$</span>
-                          <input
-                            type="text"
-                            className="form-control"
-                            value={editCostoClp}
-                            onChange={(e) => {
-                              const raw = e.target.value.replace(/\D/g, "");
-                              setEditCostoClp(raw ? Number(raw).toLocaleString("es-CL") : "");
-                            }}
-                          />
-                          <span className="input-group-text text-muted small">CLP</span>
-                        </div>
-                      </div>
-
-                      <div className="col-md-6">
-                        <label className="form-label fw-bold small text-secondary">
-                          Días estimados *
-                        </label>
-                        <div className="input-group">
-                          <input
-                            type="number"
-                            min="1"
-                            max="365"
-                            className="form-control"
-                            value={editDiasEstimados}
-                            onChange={(e) => setEditDiasEstimados(e.target.value)}
-                            required
-                          />
-                          <span className="input-group-text text-muted small">Días</span>
-                        </div>
+                  {/* Campos de Costo y Días (Obligatorios) */}
+                  <div className="row g-3 mb-3">
+                    <div className="col-md-6">
+                      <label className="form-label fw-bold small text-secondary">
+                        Costo del trabajo ($ CLP) *
+                      </label>
+                      <div className="input-group">
+                        <span className="input-group-text">$</span>
+                        <input
+                          type="text"
+                          className="form-control"
+                          value={editCostoClp}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/\D/g, "");
+                            setEditCostoClp(raw ? Number(raw).toLocaleString("es-CL") : "");
+                          }}
+                          required
+                        />
+                        <span className="input-group-text text-muted small">CLP</span>
                       </div>
                     </div>
-                  )}
+
+                    <div className="col-md-6">
+                      <label className="form-label fw-bold small text-secondary">
+                        Días estimados *
+                      </label>
+                      <div className="input-group">
+                        <input
+                          type="number"
+                          min="1"
+                          max="365"
+                          className="form-control"
+                          value={editDiasEstimados}
+                          onChange={(e) => setEditDiasEstimados(e.target.value)}
+                          required
+                        />
+                        <span className="input-group-text text-muted small">Días</span>
+                      </div>
+                    </div>
+                  </div>
 
                   {/* Asignado a */}
                   <div className="mb-3">
@@ -1488,8 +1513,7 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                       <div>
                         <strong className="d-block text-danger">Error del sistema urgente</strong>
                         <span className="small text-danger-emphasis">
-                          Este reporte será clasificado con prioridad urgente de manera automática para su atención
-                          inmediata. No requiere estimación de costos ni plazos ordinarios.
+                          Este reporte será clasificado con prioridad urgente para su atención inmediata.
                         </span>
                       </div>
                     </div>
@@ -1511,50 +1535,49 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                     />
                   </div>
 
-                  {/* Campos específicos si es MEJORA */}
-                  {formTipo === "MEJORA" && (
-                    <div className="row g-3 mb-3">
-                      <div className="col-md-6">
-                        <label className="form-label fw-bold small text-secondary">
-                          Costo del trabajo ($ CLP)
-                        </label>
-                        <div className="input-group">
-                          <span className="input-group-text">$</span>
-                          <input
-                            type="text"
-                            className="form-control"
-                            placeholder="Ej: 150000"
-                            value={formCostoClp}
-                            onChange={(e) => {
-                              const raw = e.target.value.replace(/\D/g, "");
-                              setFormCostoClp(raw ? Number(raw).toLocaleString("es-CL") : "");
-                            }}
-                          />
-                          <span className="input-group-text text-muted small">CLP</span>
-                        </div>
-                        <small className="text-muted">Aplica exclusivamente para mejoras del sistema.</small>
+                  {/* Campos de Costo y Días (Obligatorios en todos los casos) */}
+                  <div className="row g-3 mb-3">
+                    <div className="col-md-6">
+                      <label className="form-label fw-bold small text-secondary">
+                        Costo del trabajo ($ CLP) *
+                      </label>
+                      <div className="input-group">
+                        <span className="input-group-text">$</span>
+                        <input
+                          type="text"
+                          className="form-control"
+                          placeholder="Ej: 20000 (o 0 si no aplica)"
+                          value={formCostoClp}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/\D/g, "");
+                            setFormCostoClp(raw ? Number(raw).toLocaleString("es-CL") : "");
+                          }}
+                          required
+                        />
+                        <span className="input-group-text text-muted small">CLP</span>
                       </div>
-
-                      <div className="col-md-6">
-                        <label className="form-label fw-bold small text-secondary">
-                          Días estimados *
-                        </label>
-                        <div className="input-group">
-                          <input
-                            type="number"
-                            min="1"
-                            max="365"
-                            className="form-control"
-                            value={formDiasEstimados}
-                            onChange={(e) => setFormDiasEstimados(e.target.value)}
-                            required
-                          />
-                          <span className="input-group-text text-muted small">Días</span>
-                        </div>
-                        <small className="text-muted">Por defecto: 7 días.</small>
-                      </div>
+                      <small className="text-muted">Costo acordado en pesos chilenos o 0.</small>
                     </div>
-                  )}
+
+                    <div className="col-md-6">
+                      <label className="form-label fw-bold small text-secondary">
+                        Días estimados *
+                      </label>
+                      <div className="input-group">
+                        <input
+                          type="number"
+                          min="1"
+                          max="365"
+                          className="form-control"
+                          value={formDiasEstimados}
+                          onChange={(e) => setFormDiasEstimados(e.target.value)}
+                          required
+                        />
+                        <span className="input-group-text text-muted small">Días</span>
+                      </div>
+                      <small className="text-muted">Plazo estimado de entrega (mínimo 1 día).</small>
+                    </div>
+                  </div>
 
                   {/* Asignar a Administrador */}
                   <div className="mb-3">
@@ -1765,21 +1788,32 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                   <h6 className="fw-bold text-secondary mb-2 d-flex align-items-center gap-1">
                     <History size={16} /> Historial de Cambios y Auditoría
                   </h6>
-                  {selectedTicket.historial?.length ? (
-                    <div className="d-flex flex-column gap-2" style={{ maxHeight: "200px", overflowY: "auto" }}>
-                      {selectedTicket.historial.map((h, i) => (
-                        <div key={h.id || i} className="p-2 border rounded bg-light small">
-                          <div className="d-flex justify-content-between text-muted" style={{ fontSize: "0.75rem" }}>
-                            <span className="badge bg-secondary">{h.accion}</span>
-                            <span>{formatDateTime(h.created_at)} {h.usuario ? `· ${h.usuario.nombre}` : ""}</span>
+                  {(() => {
+                    const tieneCreacionDet = selectedTicket.historial?.some((h) => h.accion === "CREACION");
+                    const historialDetalle = [
+                      ...(selectedTicket.historial || []),
+                      ...(!tieneCreacionDet ? [{
+                        id: `creacion-${selectedTicket.id}`,
+                        accion: "CREACION",
+                        created_at: selectedTicket.created_at,
+                        usuario: selectedTicket.creado_por,
+                        detalle: `Ticket registrado como ${selectedTicket.tipo} con código ${selectedTicket.codigo} asignado a ${selectedTicket.asignado_a?.nombre || "Responsable"}.`,
+                      }] : [])
+                    ];
+                    return (
+                      <div className="d-flex flex-column gap-2" style={{ maxHeight: "240px", overflowY: "auto" }}>
+                        {historialDetalle.map((h, i) => (
+                          <div key={h.id || i} className="p-2 border rounded bg-light small">
+                            <div className="d-flex justify-content-between text-muted" style={{ fontSize: "0.75rem" }}>
+                              <span className={`badge ${h.accion === "CREACION" ? "bg-primary" : "bg-secondary"}`}>{h.accion}</span>
+                              <span>{formatFechaTicket(h.created_at)} {h.usuario ? `· ${h.usuario.nombre}` : ""}</span>
+                            </div>
+                            <div className="mt-1 text-dark">{h.detalle}</div>
                           </div>
-                          <div className="mt-1 text-dark">{h.detalle}</div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-muted small">Sin cambios registrados.</p>
-                  )}
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Control de Transición de Estados */}
