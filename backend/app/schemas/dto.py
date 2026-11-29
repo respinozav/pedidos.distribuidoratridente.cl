@@ -796,8 +796,8 @@ class TicketCreateInput(BaseModel):
     titulo: str = Field(..., min_length=3, max_length=200)
     descripcion: str = Field(..., min_length=3)
     tipo: str = Field(..., pattern="^(BUG|MEJORA)$")
-    costo_clp: Decimal | None = None
-    dias_estimados: int | None = 7
+    costo_clp: Decimal = Field(..., ge=0)
+    dias_estimados: int = Field(..., ge=1, le=365)
     asignado_a_id: UUID
 
 
@@ -805,8 +805,8 @@ class TicketUpdateInput(BaseModel):
     titulo: str | None = Field(None, min_length=3, max_length=200)
     descripcion: str | None = Field(None, min_length=3)
     tipo: str | None = Field(None, pattern="^(BUG|MEJORA)$")
-    costo_clp: Decimal | None = None
-    dias_estimados: int | None = None
+    costo_clp: Decimal | None = Field(None, ge=0)
+    dias_estimados: int | None = Field(None, ge=1, le=365)
     estado: str | None = Field(None, pattern="^(ASIGNADO|PRUEBAS_QA|FINALIZADO)$")
     asignado_a_id: UUID | None = None
 
