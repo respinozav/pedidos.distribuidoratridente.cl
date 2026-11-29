@@ -2733,14 +2733,9 @@ def crear_ticket(
     codigo = _generar_codigo_ticket(database)
 
     tipo_normalizado = payload.tipo.strip().upper()
-    if tipo_normalizado == "BUG":
-        urgente = True
-        costo_clp = None
-        dias_estimados = None
-    else:
-        urgente = False
-        costo_clp = payload.costo_clp
-        dias_estimados = payload.dias_estimados if payload.dias_estimados is not None else 7
+    urgente = (tipo_normalizado == "BUG")
+    costo_clp = payload.costo_clp
+    dias_estimados = payload.dias_estimados
 
     ticket = Ticket(
         codigo=codigo,
@@ -2819,7 +2814,7 @@ def listar_mis_tickets(
 def listar_historial_tickets(
     database: DatabaseSession,
     _: AdminUser,
-    estado: str | None = Query(default="ASIGNADO"),
+    estado: str | None = Query(default=None),
     asignado_a_id: UUID | None = Query(default=None),
     tipo: str | None = Query(default=None),
     fecha_desde: date | None = Query(default=None),
@@ -2840,7 +2835,7 @@ def listar_historial_tickets(
             return def_val
         return x
 
-    estado_val = _val(estado, "ASIGNADO")
+    estado_val = _val(estado, None)
     asignado_val = _val(asignado_a_id, None)
     tipo_val = _val(tipo, None)
     fecha_desde_val = _val(fecha_desde, None)
