@@ -663,17 +663,22 @@ class DefontanaService:
     ) -> tuple[bool, str | None, str | None]:
         """
         Crea un producto nuevo en Defontana usando SaveProduct.
-        Si 'code' no se proporciona (o es None), Defontana gobierna y asigna el código oficial.
+        'code' es requerido por el esquema del ERP Defontana (Articulo_sale_saveProduct).
         Retorna (éxito: bool, assigned_code: str | None, error_message: str | None).
         """
         if not self.is_configured():
             return True, code, None
 
+        if not code or not str(code).strip():
+            return False, None, "Defontana requiere un código para registrar el artículo en el ERP"
+
+        code_str = str(code).strip()
         cat_id = self._find_category_id(category_name) if category_name else None
         name_str = str(name).strip()[:180]
         price_val = float(price)
 
         save_payload: dict[str, Any] = {
+            "code": code_str,
             "name": name_str,
             "unit": "UN",
             "price": price_val,
@@ -681,8 +686,6 @@ class DefontanaService:
             "isService": False,
             "usaLotes": False,
         }
-        if code and str(code).strip():
-            save_payload["code"] = str(code).strip()
         if cat_id is not None:
             save_payload["categoryID"] = int(cat_id)
 
