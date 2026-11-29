@@ -12,10 +12,6 @@ import {
   Plus,
   Minus,
   Search,
-  Check,
-  RotateCcw,
-  Sparkles,
-  ArrowRight,
 } from "lucide-react";
 import Swal from "sweetalert2";
 import { api } from "../../services/api";
@@ -57,13 +53,10 @@ export default function StockAlertBell({ initialProducts = null }) {
   const [modalOpen, setModalOpen] = useState(false);
   const containerRef = useRef(null);
 
-  // Estados para edición y adición de stock
+  // Estado simple: { [productId]: nuevoStockNumber }
+  const [newStock, setNewStock] = useState({});
   const [searchTerm, setSearchTerm] = useState("");
-  const [globalModo, setGlobalModo] = useState("AGREGAR"); // 'AGREGAR' (sumar) | 'FIJAR' (reemplazar)
-  const [edits, setEdits] = useState({}); // { [prodId]: { modo: 'AGREGAR'|'FIJAR', valor: number, touched: boolean } }
-  const [savingRow, setSavingRow] = useState({}); // { [prodId]: boolean }
-  const [savedRow, setSavedRow] = useState({}); // { [prodId]: boolean }
-  const [savingBatch, setSavingBatch] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     const subscriber = (items) => setAlertProducts(items);
@@ -110,18 +103,17 @@ export default function StockAlertBell({ initialProducts = null }) {
     };
   }, [dropdownOpen]);
 
-  // Al abrir el modal, limpiar búsquedas y ediciones previas
+  // Al abrir el modal, inicializar estado limpio
   useEffect(() => {
     if (modalOpen) {
+      setNewStock({});
       setSearchTerm("");
-      setEdits({});
-      setSavedRow({});
     }
   }, [modalOpen]);
 
   const alertCount = alertProducts.length;
 
-  // Filtrado de productos por término de búsqueda (código o nombre)
+  // Filtrado rápido por código o nombre
   const productosFiltrados = useMemo(() => {
     if (!searchTerm.trim()) return alertProducts;
     const q = searchTerm.toLowerCase().trim();
@@ -132,241 +124,94 @@ export default function StockAlertBell({ initialProducts = null }) {
     );
   }, [alertProducts, searchTerm]);
 
-  // Calcular estado de edición para un producto
-  const getProductEdit = (prod) => {
-    const currentStock = Number(prod.cantidad || 0);
-    const itemEdit = edits[prod.id];
-    const modo = itemEdit?.modo || globalModo;
-    const valor = itemEdit ? itemEdit.valor : 0;
-    const touched = !!itemEdit?.touched;
-
-    let resultingStock = currentStock;
-    let diff = 0;
-    if (modo === "AGREGAR") {
-      const toAdd = Number(valor) || 0;
-      resultingStock = Math.max(0, currentStock + toAdd);
-      diff = resultingStock - currentStock;
-    } else {
-      const toSet = Number(valor) || 0;
-      resultingStock = Math.max(0, toSet);
-      diff = resultingStock - currentStock;
+  // Obtener el valor actual mostrado en el input de un producto
+  const getVal = (prod) => {
+    if (newStock[prod.id] !== undefined) {
+      return newStock[prod.id];
     }
-
-    const hasChanged = touched && (modo === "AGREGAR" ? Number(valor) > 0 : resultingStock !== currentStock);
-    return { modo, valor, currentStock, resultingStock, diff, touched, hasChanged };
+    return Number(prod.cantidad || 0);
   };
 
-  // Cantidad total de productos con cambios pendientes
-  const cambiosPendientesCount = useMemo(() => {
-    return alertProducts.filter((p) => getProductEdit(p).hasChanged).length;
-  }, [alertProducts, edits, globalModo]);
-
-  // Cambiar modo individual de un producto
-  const handleItemModoChange = (prodId, newModo) => {
-    setEdits((prev) => {
-      const current = prev[prodId] || { modo: globalModo, valor: 0, touched: false };
-      return {
-        ...prev,
-        [prodId]: {
-          ...current,
-          modo: newModo,
-        },
-      };
-    });
+  // Saber si un producto tiene cambios respecto a su stock real
+  const isChanged = (prod) => {
+    if (newStock[prod.id] === undefined) return false;
+    const currentReal = Number(prod.cantidad || 0);
+    const entered = typeof newStock[prod.id] === "number" ? newStock[prod.id] : parseInt(newStock[prod.id], 10);
+    return !isNaN(entered) && entered !== currentReal;
   };
 
-  // Cambiar valor de ajuste para un producto
-  const handleItemValorChange = (prodId, rawValue) => {
-    const num = Math.max(0, parseInt(rawValue, 10) || 0);
-    setEdits((prev) => {
-      const current = prev[prodId] || { modo: globalModo, valor: 0, touched: false };
-      return {
-        ...prev,
-        [prodId]: {
-          ...current,
-          valor: num,
-          touched: true,
-        },
-      };
-    });
-  };
+  // Contar cuántos productos fueron modificados
+  const cambiosCount = useMemo(() => {
+    return alertProducts.filter((p) => isChanged(p)).length;
+  }, [alertProducts, newStock]);
 
-  // Sumar o restar en stepper (+1 o -1)
-  const handleItemStepper = (prod, delta) => {
-    const { modo, valor, currentStock } = getProductEdit(prod);
-    let nextVal = 0;
-    if (modo === "AGREGAR") {
-      nextVal = Math.max(0, (Number(valor) || 0) + delta);
-    } else {
-      const base = edits[prod.id]?.touched ? Number(valor) : currentStock;
-      nextVal = Math.max(0, base + delta);
+  // Manejador de cambio manual en el input
+  const handleManualChange = (prodId, raw) => {
+    if (raw === "") {
+      setNewStock((prev) => ({ ...prev, [prodId]: "" }));
+      return;
     }
-    setEdits((prev) => ({
-      ...prev,
-      [prod.id]: {
-        modo,
-        valor: nextVal,
-        touched: true,
-      },
-    }));
+    const val = Math.max(0, parseInt(raw, 10) || 0);
+    setNewStock((prev) => ({ ...prev, [prodId]: val }));
   };
 
-  // Acceso rápido a botones pill (+5, +10, +25, +50, +100)
-  const handleItemQuickAdd = (prod, amount) => {
-    const { modo, valor, currentStock } = getProductEdit(prod);
-    let nextVal = 0;
-    if (modo === "AGREGAR") {
-      nextVal = (Number(valor) || 0) + amount;
-    } else {
-      const base = edits[prod.id]?.touched ? Number(valor) : currentStock;
-      nextVal = base + amount;
-    }
-    setEdits((prev) => ({
-      ...prev,
-      [prod.id]: {
-        modo,
-        valor: nextVal,
-        touched: true,
-      },
-    }));
+  // Manejador del botón sumar / restar (+1, -1, +10)
+  const handleStep = (prod, delta) => {
+    const currentVal = typeof newStock[prod.id] === "number" ? newStock[prod.id] : (Number(prod.cantidad) || 0);
+    const nextVal = Math.max(0, currentVal + delta);
+    setNewStock((prev) => ({ ...prev, [prod.id]: nextVal }));
   };
 
-  // Restablecer todas las ediciones
-  const handleResetAllEdits = () => {
-    setEdits({});
-  };
-
-  // Cambiar modo global
-  const handleGlobalModoToggle = (newModo) => {
-    setGlobalModo(newModo);
-    // Actualizar modo de los items que no han sido modificados individualmente
-    setEdits((prev) => {
-      const updated = { ...prev };
-      Object.keys(updated).forEach((id) => {
-        if (!updated[id].touched) {
-          updated[id].modo = newModo;
-        }
-      });
-      return updated;
-    });
-  };
-
-  // Guardar individualmente un producto
-  const handleGuardarSingle = async (prod) => {
-    const edit = getProductEdit(prod);
-    if (!edit.hasChanged) return;
-
-    setSavingRow((prev) => ({ ...prev, [prod.id]: true }));
-    try {
-      const payload = {
-        producto_id: prod.id,
-        tipo_ajuste: edit.modo,
-        cantidad: Number(edit.valor),
-      };
-
-      const res = await api.patch(`/admin/productos/${prod.id}/stock`, payload);
-      const updatedProduct = res.data;
-
-      // Actualizar producto en la lista local
-      setAlertProducts((prev) =>
-        prev.map((p) => (p.id === prod.id ? { ...p, cantidad: updatedProduct.cantidad } : p))
-      );
-
-      // Limpiar edición para este producto
-      setEdits((prev) => {
-        const copy = { ...prev };
-        delete copy[prod.id];
-        return copy;
-      });
-
-      // Feedback visual temporal
-      setSavedRow((prev) => ({ ...prev, [prod.id]: true }));
-      setTimeout(() => {
-        setSavedRow((prev) => ({ ...prev, [prod.id]: false }));
-      }, 3500);
-
-      // Notificar al sistema
-      refreshStockAlerts();
-      window.dispatchEvent(new CustomEvent("products-updated"));
-
-      const Toast = Swal.mixin({
-        toast: true,
-        position: "top-end",
-        showConfirmButton: false,
-        timer: 2500,
-        timerProgressBar: true,
-      });
-      Toast.fire({
-        icon: "success",
-        title: `Stock de "${prod.nombre}" actualizado a ${updatedProduct.cantidad} uds.`,
-      });
-    } catch (err) {
-      console.error("Error al actualizar stock individual:", err);
-      const detail = err.response?.data?.detail || "No fue posible actualizar el stock del producto.";
-      Swal.fire("Error al guardar", detail, "error");
-    } finally {
-      setSavingRow((prev) => ({ ...prev, [prod.id]: false }));
-    }
-  };
-
-  // Guardar todos los productos modificados en lote
-  const handleGuardarBatch = async () => {
+  // Guardar todos los productos modificados (1 o más)
+  const handleGuardar = async () => {
     const modificados = alertProducts
-      .map((p) => ({ prod: p, edit: getProductEdit(p) }))
-      .filter((item) => item.edit.hasChanged);
+      .filter((p) => isChanged(p))
+      .map((p) => {
+        const val = typeof newStock[p.id] === "number" ? newStock[p.id] : parseInt(newStock[p.id], 10) || 0;
+        return {
+          producto_id: p.id,
+          tipo_ajuste: "FIJAR",
+          cantidad: Math.max(0, val),
+        };
+      });
 
     if (modificados.length === 0) {
-      Swal.fire("Sin cambios", "No hay cambios pendientes de stock para guardar.", "info");
+      Swal.fire("Sin cambios", "No has modificado el stock de ningún producto.", "info");
       return;
     }
 
-    setSavingBatch(true);
+    setSaving(true);
     try {
-      const payload = {
-        cambios: modificados.map(({ prod, edit }) => ({
-          producto_id: prod.id,
-          tipo_ajuste: edit.modo,
-          cantidad: Number(edit.valor),
-        })),
-      };
-
-      const res = await api.patch("/admin/productos/stock-lote", payload);
+      const res = await api.patch("/admin/productos/stock-lote", { cambios: modificados });
       const updatedList = res.data || [];
 
-      // Mapear productos actualizados
+      // Sincronizar lista local
       const updatedMap = new Map(updatedList.map((p) => [p.id, p]));
       setAlertProducts((prev) =>
         prev.map((p) => (updatedMap.has(p.id) ? { ...p, cantidad: updatedMap.get(p.id).cantidad } : p))
       );
 
-      // Marcar todas como guardadas
-      const newSavedMap = {};
-      modificados.forEach(({ prod }) => {
-        newSavedMap[prod.id] = true;
-      });
-      setSavedRow(newSavedMap);
-      setTimeout(() => setSavedRow({}), 4000);
+      setNewStock({});
 
-      // Limpiar ediciones
-      setEdits({});
-
-      // Notificar a la aplicación y refrescar alertas
-      refreshStockAlerts();
+      // Notificar al sistema y refrescar alertas
+      await refreshStockAlerts();
       window.dispatchEvent(new CustomEvent("products-updated"));
 
       Swal.fire({
         icon: "success",
-        title: "¡Stock Actualizado!",
-        text: `Se actualizó exitosamente el stock de ${modificados.length} producto${modificados.length === 1 ? "" : "s"}.`,
-        timer: 2200,
+        title: "¡Stock Guardado!",
+        text: `Se actualizó el stock de ${modificados.length} producto${modificados.length === 1 ? "" : "s"} con éxito.`,
+        timer: 2000,
         showConfirmButton: false,
       });
+
+      setModalOpen(false);
     } catch (err) {
-      console.error("Error al guardar lote de stock:", err);
-      const detail = err.response?.data?.detail || "Ocurrió un error al guardar los cambios de stock en lote.";
-      Swal.fire("Error al guardar", detail, "error");
+      console.error("Error al guardar stock:", err);
+      const detail = err.response?.data?.detail || "No fue posible guardar los cambios de stock.";
+      Swal.fire("Error", detail, "error");
     } finally {
-      setSavingBatch(false);
+      setSaving(false);
     }
   };
 
@@ -390,7 +235,7 @@ export default function StockAlertBell({ initialProducts = null }) {
         )}
       </button>
 
-      {/* Menú chico desplegable */}
+      {/* Menú desplegable chico */}
       {dropdownOpen && (
         <div className="stock-alert-dropdown" role="menu">
           <div className="stock-alert-dropdown-header">
@@ -427,7 +272,7 @@ export default function StockAlertBell({ initialProducts = null }) {
         </div>
       )}
 
-      {/* Modal interactivo con listado, edición, adición y guardado de stock (Renderizado via Portal al body) */}
+      {/* Modal centrado en pantalla completa (Portal directo a document.body) */}
       {modalOpen && typeof document !== "undefined" && createPortal(
         <div
           className="modal-backdrop-custom stock-alert-backdrop"
@@ -440,15 +285,16 @@ export default function StockAlertBell({ initialProducts = null }) {
             aria-modal="true"
             aria-labelledby="stock-alert-title"
             onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: "860px", width: "95%" }}
           >
             <header>
               <div>
-                <p className="eyebrow mb-1">INVENTARIO Y STOCK</p>
+                <p className="eyebrow mb-1">INVENTARIO</p>
                 <h2 id="stock-alert-title" className="d-flex align-items-center gap-2">
-                  <span>Alerta y Gestión de Stock de Productos</span>
+                  <span>Alerta de Productos en Stock</span>
                   {alertCount > 0 && (
                     <span className="badge bg-danger text-white rounded-pill px-2 py-1" style={{ fontSize: "0.75rem" }}>
-                      {alertCount} por reponer
+                      {alertCount}
                     </span>
                   )}
                 </h2>
@@ -476,26 +322,22 @@ export default function StockAlertBell({ initialProducts = null }) {
                 </div>
               ) : (
                 <>
-                  {/* Banner de alerta descriptivo */}
-                  <div className="stock-alert-banner">
+                  {/* Banner de alerta */}
+                  <div className="stock-alert-banner mb-3">
                     <AlertCircle size={18} className="flex-shrink-0" />
-                    <div className="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center w-100 gap-2">
-                      <span>
-                        Se detectaron <strong>{alertCount}</strong> producto{alertCount === 1 ? "" : "s"} sin stock disponible o bajo su umbral de aviso.
-                      </span>
-                      <small className="text-danger fw-semibold">
-                        Puedes sumar o fijar stock directamente y guardar cambios.
-                      </small>
-                    </div>
+                    <span>
+                      Se detectaron <strong>{alertCount}</strong> producto{alertCount === 1 ? "" : "s"} sin stock disponible o bajo su umbral de aviso.
+                    </span>
                   </div>
 
-                  {/* Barra de herramientas: Búsqueda y Modo Global */}
-                  <div className="stock-alert-toolbar">
-                    <div className="stock-alert-search-wrap">
+                  {/* Barra de búsqueda si hay varios productos */}
+                  {alertCount > 3 && (
+                    <div className="d-flex align-items-center gap-2 bg-light border rounded px-3 py-2 mb-3">
                       <Search size={15} className="text-secondary flex-shrink-0" />
                       <input
                         type="text"
-                        placeholder="Buscar producto por código o nombre..."
+                        placeholder="Buscar por código o nombre..."
+                        className="form-control form-control-sm bg-transparent border-0 p-0 shadow-none"
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
                       />
@@ -509,64 +351,35 @@ export default function StockAlertBell({ initialProducts = null }) {
                         />
                       )}
                     </div>
+                  )}
 
-                    <div className="stock-global-mode-wrap">
-                      <span className="text-secondary small fw-bold">Modo por defecto:</span>
-                      <div className="btn-group btn-group-sm" role="group">
-                        <button
-                          type="button"
-                          className={`btn ${globalModo === "AGREGAR" ? "btn-primary" : "btn-outline-secondary"}`}
-                          style={{ fontSize: "0.78rem", fontWeight: 600 }}
-                          onClick={() => handleGlobalModoToggle("AGREGAR")}
-                          title="Suma unidades al stock existente del producto"
-                        >
-                          <Plus size={13} className="me-1" />
-                          Sumar Stock
-                        </button>
-                        <button
-                          type="button"
-                          className={`btn ${globalModo === "FIJAR" ? "btn-primary" : "btn-outline-secondary"}`}
-                          style={{ fontSize: "0.78rem", fontWeight: 600 }}
-                          onClick={() => handleGlobalModoToggle("FIJAR")}
-                          title="Fija el valor exacto de stock disponible"
-                        >
-                          Fijar Stock Exacto
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Tabla interactiva con editor de stock */}
+                  {/* Tabla directa: Código, Producto, Stock Real y Nuevo Stock */}
                   <div className="stock-alert-table-container">
                     <table className="stock-alert-table">
                       <thead>
                         <tr>
                           <th style={{ width: "90px" }}>Código</th>
                           <th>Producto</th>
-                          <th className="text-center" style={{ width: "135px" }}>Stock actual</th>
-                          <th style={{ width: "260px" }}>Modificar / Agregar Stock</th>
-                          <th className="text-center" style={{ width: "115px" }}>Acción</th>
+                          <th className="text-center" style={{ width: "140px" }}>Stock disponible</th>
+                          <th className="text-center" style={{ width: "220px" }}>Nuevo Stock</th>
                         </tr>
                       </thead>
                       <tbody>
                         {productosFiltrados.length === 0 ? (
                           <tr>
-                            <td colSpan={5} className="text-center py-4 text-secondary">
-                              No se encontraron productos coincidentes con "{searchTerm}".
+                            <td colSpan={4} className="text-center py-4 text-secondary">
+                              No se encontraron productos coincidentes.
                             </td>
                           </tr>
                         ) : (
                           productosFiltrados.map((prod) => {
-                            const edit = getProductEdit(prod);
-                            const isCritical = edit.currentStock <= 0;
-                            const isRowSaving = !!savingRow[prod.id];
-                            const isRowSaved = !!savedRow[prod.id];
+                            const realStock = Number(prod.cantidad || 0);
+                            const isCritical = realStock <= 0;
+                            const currentVal = getVal(prod);
+                            const changed = isChanged(prod);
 
                             return (
-                              <tr
-                                key={prod.id}
-                                className={`${edit.hasChanged ? "stock-row-modified" : ""} ${isRowSaved ? "stock-row-saved" : ""}`}
-                              >
+                              <tr key={prod.id} className={changed ? "stock-row-modified" : ""}>
                                 {/* 1. CÓDIGO */}
                                 <td>
                                   <span className="stock-alert-code">{prod.codigo || "-"}</span>
@@ -588,164 +401,85 @@ export default function StockAlertBell({ initialProducts = null }) {
                                       </strong>
                                       <small className="text-secondary d-block" style={{ fontSize: "0.74rem" }}>
                                         {prod.stock_notificacion != null
-                                          ? `Aviso si stock ≤ ${prod.stock_notificacion} uds.`
-                                          : "Aviso por stock agotado (≤ 0)"}
+                                          ? `Umbral: ≤ ${prod.stock_notificacion} uds.`
+                                          : "Umbral: Sin stock"}
                                       </small>
                                     </div>
                                   </div>
                                 </td>
 
-                                {/* 3. STOCK ACTUAL */}
+                                {/* 3. STOCK REAL ACTUAL */}
                                 <td className="text-center">
-                                  <span
-                                    className={`stock-status-pill ${
-                                      isRowSaved ? "badge bg-success text-white" : isCritical ? "critical" : "warning"
-                                    }`}
-                                  >
-                                    {isRowSaved ? (
-                                      <>
-                                        <Check size={11} className="me-1" />
-                                        {edit.currentStock} uds.
-                                      </>
-                                    ) : edit.currentStock <= 0 ? (
-                                      "Agotado (0 uds.)"
-                                    ) : (
-                                      `${edit.currentStock} ${edit.currentStock === 1 ? "ud." : "uds."}`
-                                    )}
+                                  <span className={`stock-status-pill ${isCritical ? "critical" : "warning"}`}>
+                                    {realStock <= 0
+                                      ? "Agotado (0 uds.)"
+                                      : `${realStock} ${realStock === 1 ? "ud." : "uds."}`}
                                   </span>
                                 </td>
 
-                                {/* 4. MODIFICAR / AGREGAR STOCK */}
+                                {/* 4. NUEVO STOCK (Input manual con botón al lado para sumar) */}
                                 <td>
-                                  <div className="d-flex flex-column gap-1">
-                                    {/* Toggle Modo: Sumar vs Fijar */}
-                                    <div className="d-flex align-items-center justify-content-between gap-1 mb-1">
-                                      <div className="btn-group btn-group-sm" role="group" style={{ height: "22px" }}>
-                                        <button
-                                          type="button"
-                                          className={`btn py-0 px-2 ${edit.modo === "AGREGAR" ? "btn-primary" : "btn-outline-secondary"}`}
-                                          style={{ fontSize: "0.7rem", lineHeight: "20px" }}
-                                          onClick={() => handleItemModoChange(prod.id, "AGREGAR")}
-                                          title="Sumar unidades al stock actual"
-                                        >
-                                          + Sumar
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className={`btn py-0 px-2 ${edit.modo === "FIJAR" ? "btn-primary" : "btn-outline-secondary"}`}
-                                          style={{ fontSize: "0.7rem", lineHeight: "20px" }}
-                                          onClick={() => handleItemModoChange(prod.id, "FIJAR")}
-                                          title="Fijar valor exacto de stock"
-                                        >
-                                          = Fijar
-                                        </button>
-                                      </div>
-
-                                      {/* Previsualización del stock final resultante */}
-                                      <span
-                                        className={`badge ${
-                                          edit.hasChanged
-                                            ? "bg-success text-white"
-                                            : "bg-light text-secondary border"
-                                        }`}
-                                        style={{ fontSize: "0.72rem", padding: "3px 6px" }}
-                                      >
-                                        {edit.hasChanged ? (
-                                          <>
-                                            ➔ Nuevo: <strong>{edit.resultingStock}</strong> ({edit.diff >= 0 ? `+${edit.diff}` : edit.diff})
-                                          </>
-                                        ) : (
-                                          `Final: ${edit.resultingStock} uds.`
-                                        )}
-                                      </span>
-                                    </div>
-
-                                    {/* Stepper y Entrada numérica */}
-                                    <div className="d-flex align-items-center gap-1">
-                                      <button
-                                        type="button"
-                                        className="btn btn-sm btn-outline-secondary d-flex align-items-center justify-content-center p-0 flex-shrink-0"
-                                        style={{ width: "26px", height: "26px" }}
-                                        onClick={() => handleItemStepper(prod, -1)}
-                                        title="Disminuir 1"
-                                      >
-                                        <Minus size={13} />
-                                      </button>
-
-                                      <input
-                                        type="number"
-                                        min="0"
-                                        step="1"
-                                        className="form-control form-control-sm text-center fw-bold px-1"
-                                        style={{
-                                          width: "70px",
-                                          height: "26px",
-                                          fontSize: "0.82rem",
-                                          borderColor: edit.hasChanged ? "#10b981" : "#cbd5e1",
-                                          backgroundColor: edit.hasChanged ? "#f0fdf4" : "#fff",
-                                        }}
-                                        value={edit.touched ? edit.valor : edit.modo === "AGREGAR" ? "" : edit.currentStock}
-                                        placeholder={edit.modo === "AGREGAR" ? "+0" : String(edit.currentStock)}
-                                        onChange={(e) => handleItemValorChange(prod.id, e.target.value)}
-                                      />
-
-                                      <button
-                                        type="button"
-                                        className="btn btn-sm btn-outline-secondary d-flex align-items-center justify-content-center p-0 flex-shrink-0"
-                                        style={{ width: "26px", height: "26px" }}
-                                        onClick={() => handleItemStepper(prod, 1)}
-                                        title="Aumentar 1"
-                                      >
-                                        <Plus size={13} />
-                                      </button>
-
-                                      {/* Pastillas rápidas para agregar múltiplos */}
-                                      <div className="d-flex gap-1 ms-1 flex-wrap">
-                                        {[5, 10, 25, 50].map((num) => (
-                                          <button
-                                            key={num}
-                                            type="button"
-                                            className="btn btn-sm btn-light border py-0 px-1 text-primary fw-bold"
-                                            style={{ fontSize: "0.68rem", height: "26px", minWidth: "28px" }}
-                                            onClick={() => handleItemQuickAdd(prod, num)}
-                                            title={`Sumar +${num} unidades`}
-                                          >
-                                            +{num}
-                                          </button>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  </div>
-                                </td>
-
-                                {/* 5. BOTÓN GUARDAR FILA */}
-                                <td className="text-center">
-                                  {isRowSaved ? (
-                                    <span className="badge bg-success-subtle text-success border border-success d-inline-flex align-items-center gap-1 py-1 px-2">
-                                      <Check size={12} />
-                                      Guardado
-                                    </span>
-                                  ) : (
+                                  <div className="d-flex align-items-center justify-content-center gap-1">
                                     <button
                                       type="button"
-                                      className={`btn btn-sm d-inline-flex align-items-center gap-1 ${
-                                        edit.hasChanged ? "btn-success text-white fw-bold shadow-sm" : "btn-outline-secondary opacity-75"
-                                      }`}
-                                      style={{ height: "30px", fontSize: "0.78rem" }}
-                                      onClick={() => handleGuardarSingle(prod)}
-                                      disabled={!edit.hasChanged || isRowSaving || savingBatch}
-                                      title={edit.hasChanged ? "Guardar cambio de stock para este producto" : "Modifica el stock para guardar"}
+                                      className="btn btn-sm btn-outline-secondary d-flex align-items-center justify-content-center p-0 flex-shrink-0"
+                                      style={{ width: "30px", height: "30px", borderRadius: "6px" }}
+                                      onClick={() => handleStep(prod, -1)}
+                                      disabled={Number(currentVal) <= 0}
+                                      title="Restar 1 unidad"
                                     >
-                                      {isRowSaving ? (
-                                        <span className="spinner-border spinner-border-sm" role="status" />
-                                      ) : (
-                                        <>
-                                          <Save size={13} />
-                                          <span>Guardar</span>
-                                        </>
-                                      )}
+                                      <Minus size={14} />
                                     </button>
-                                  )}
+
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="1"
+                                      className="form-control form-control-sm text-center fw-bold"
+                                      style={{
+                                        width: "75px",
+                                        height: "30px",
+                                        fontSize: "0.92rem",
+                                        borderRadius: "6px",
+                                        borderColor: changed ? "#10b981" : "#cbd5e1",
+                                        backgroundColor: changed ? "#f0fdf4" : "#ffffff",
+                                        color: changed ? "#065f46" : "#0f172a",
+                                      }}
+                                      value={currentVal}
+                                      onChange={(e) => handleManualChange(prod.id, e.target.value)}
+                                      onFocus={(e) => e.target.select()}
+                                    />
+
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-primary d-flex align-items-center justify-content-center p-0 flex-shrink-0"
+                                      style={{ width: "30px", height: "30px", borderRadius: "6px" }}
+                                      onClick={() => handleStep(prod, 1)}
+                                      title="Sumar 1 unidad"
+                                    >
+                                      <Plus size={14} />
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-light border text-primary fw-bold px-2 flex-shrink-0"
+                                      style={{ height: "30px", fontSize: "0.78rem", borderRadius: "6px" }}
+                                      onClick={() => handleStep(prod, 10)}
+                                      title="Sumar +10 unidades"
+                                    >
+                                      +10
+                                    </button>
+
+                                    {changed && (
+                                      <span
+                                        className="badge bg-success-subtle text-success border border-success ms-1"
+                                        style={{ fontSize: "0.7rem", padding: "3px 5px" }}
+                                        title="Stock modificado"
+                                      >
+                                        +{Math.max(0, Number(currentVal) - realStock)}
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
                               </tr>
                             );
@@ -758,61 +492,47 @@ export default function StockAlertBell({ initialProducts = null }) {
               )}
             </div>
 
-            {/* Footer con acciones principales */}
+            {/* Footer con el botón único Guardar para todos */}
             <footer>
               <div className="d-flex justify-content-between align-items-center w-100 flex-wrap gap-2">
-                {/* Resumen de cambios pendientes */}
                 <div>
-                  {cambiosPendientesCount > 0 ? (
-                    <div className="d-flex align-items-center gap-2">
-                      <span className="badge bg-primary text-white px-2 py-1" style={{ fontSize: "0.78rem" }}>
-                        {cambiosPendientesCount} producto{cambiosPendientesCount === 1 ? "" : "s"} con cambios listos
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-link text-secondary p-0 text-decoration-none"
-                        style={{ fontSize: "0.78rem" }}
-                        onClick={handleResetAllEdits}
-                        disabled={savingBatch}
-                      >
-                        <RotateCcw size={12} className="me-1" />
-                        Descartar cambios
-                      </button>
-                    </div>
+                  {cambiosCount > 0 ? (
+                    <span className="badge bg-primary text-white px-2 py-1" style={{ fontSize: "0.78rem" }}>
+                      {cambiosCount} producto{cambiosCount === 1 ? "" : "s"} con stock modificado
+                    </span>
                   ) : (
                     <small className="text-secondary" style={{ fontSize: "0.78rem" }}>
-                      Modifica las cantidades en la tabla para habilitar el guardado general.
+                      Modifica el stock manualmente o con los botones + para guardar.
                     </small>
                   )}
                 </div>
 
-                {/* Botones de acción */}
                 <div className="d-flex align-items-center gap-2">
                   <button
                     type="button"
                     className="btn btn-light"
                     onClick={() => setModalOpen(false)}
-                    disabled={savingBatch}
+                    disabled={saving}
                   >
                     Cerrar
                   </button>
 
                   <button
                     type="button"
-                    className="btn btn-primary d-inline-flex align-items-center gap-2"
-                    onClick={handleGuardarBatch}
-                    disabled={cambiosPendientesCount === 0 || savingBatch}
+                    className="btn btn-primary d-inline-flex align-items-center gap-2 px-3"
+                    onClick={handleGuardar}
+                    disabled={cambiosCount === 0 || saving}
                     style={{ fontWeight: 600 }}
                   >
-                    {savingBatch ? (
+                    {saving ? (
                       <>
                         <span className="spinner-border spinner-border-sm" role="status" />
-                        <span>Guardando stock...</span>
+                        <span>Guardando...</span>
                       </>
                     ) : (
                       <>
                         <Save size={16} />
-                        <span>Guardar Todo el Stock {cambiosPendientesCount > 0 ? `(${cambiosPendientesCount})` : ""}</span>
+                        <span>Guardar {cambiosCount > 0 ? `(${cambiosCount})` : ""}</span>
                       </>
                     )}
                   </button>

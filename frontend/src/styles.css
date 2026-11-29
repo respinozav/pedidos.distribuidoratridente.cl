@@ -3656,8 +3656,8 @@ table.table tbody tr:hover {
 }
 
 .stock-alert-modal {
-  max-width: 1050px !important;
-  width: 96% !important;
+  max-width: 860px !important;
+  width: 95% !important;
   margin: auto !important;
   background: #ffffff !important;
   border-radius: 16px !important;
