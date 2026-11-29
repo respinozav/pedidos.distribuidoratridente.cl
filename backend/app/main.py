@@ -13,34 +13,101 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Asegurar que las columnas nuevas existan en la base de datos sin depender de migraciones manuales
+    # Asegurar que las tablas y columnas necesarias existan en la base de datos sin depender de migraciones manuales
+    from app.core.database import engine
+    from sqlalchemy import text
+    import logging
+
+    raw_schema = settings.database_schema.strip('"')
+    schema = f'"{raw_schema}"'
+    logger = logging.getLogger(__name__)
+
+    # 1. BLOQUE PRIORITARIO E INDEPENDIENTE: Tablas y secuencias para el módulo de Ticketera
     try:
-        from app.core.database import engine
-        from sqlalchemy import text
-        raw_schema = settings.database_schema.strip('"')
-        schema = f'"{raw_schema}"'
+        with engine.begin() as conn:
+            conn.execute(text(f"CREATE SEQUENCE IF NOT EXISTS {schema}.ticket_seq START 1;"))
+            conn.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS {schema}.tickets (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    codigo VARCHAR(50) UNIQUE NOT NULL,
+                    titulo VARCHAR(200) NOT NULL,
+                    descripcion TEXT NOT NULL,
+                    tipo VARCHAR(20) NOT NULL,
+                    costo_clp NUMERIC(12, 0) NULL,
+                    dias_estimados INTEGER NULL,
+                    estado VARCHAR(30) NOT NULL DEFAULT 'ASIGNADO',
+                    urgente BOOLEAN NOT NULL DEFAULT false,
+                    creado_por_id UUID REFERENCES {schema}.usuarios(id) ON DELETE SET NULL,
+                    asignado_a_id UUID NOT NULL REFERENCES {schema}.usuarios(id) ON DELETE RESTRICT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    finalizado_at TIMESTAMPTZ NULL
+                );
+            """))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_tickets_estado ON {schema}.tickets (estado);"))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_tickets_tipo ON {schema}.tickets (tipo);"))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_tickets_asignado_a_id ON {schema}.tickets (asignado_a_id);"))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_tickets_created_at ON {schema}.tickets (created_at DESC);"))
+            try:
+                conn.execute(text(f"ALTER TABLE {schema}.tickets ALTER COLUMN dias_estimados DROP DEFAULT;"))
+            except Exception:
+                pass
+
+            # Tabla de historial y auditoría para tickets
+            conn.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS {schema}.ticket_historial (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    ticket_id UUID NOT NULL REFERENCES {schema}.tickets(id) ON DELETE CASCADE,
+                    usuario_id UUID REFERENCES {schema}.usuarios(id) ON DELETE SET NULL,
+                    accion VARCHAR(50) NOT NULL,
+                    campo VARCHAR(50) NULL,
+                    valor_anterior TEXT NULL,
+                    valor_nuevo TEXT NULL,
+                    detalle TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+            """))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_ticket_historial_ticket_id ON {schema}.ticket_historial (ticket_id);"))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_ticket_historial_created_at ON {schema}.ticket_historial (created_at DESC);"))
+            logger.info("Auto-creación y verificación de tablas de Ticketera exitosa.")
+    except Exception as e_tick:
+        logger.error("Error auto-creando tablas de Ticketera: %s", e_tick)
+
+    # 2. BLOQUE: Columnas auxiliares en usuarios y tablas de auditoría/logs
+    try:
         with engine.begin() as conn:
             conn.execute(text(f"ALTER TABLE {schema}.usuarios ADD COLUMN IF NOT EXISTS recibe_camila_whatsapp BOOLEAN NOT NULL DEFAULT false;"))
             conn.execute(text(f"ALTER TABLE {schema}.usuarios ADD COLUMN IF NOT EXISTS recibe_camila_email BOOLEAN NOT NULL DEFAULT false;"))
             
-            # Limpieza y seguridad crítica: Eliminar de la tabla usuarios cualquier cliente que se haya creado erróneamente
-            # y apagar cualquier flag recibe_pedido en correos de clientes
-            conn.execute(text(f"""
-                DELETE FROM {schema}.usuarios 
-                WHERE LOWER(correo) IN (
-                    SELECT LOWER(correo) FROM {schema}.clientes WHERE correo IS NOT NULL
-                )
-                AND LOWER(correo) NOT IN ('roderick.espinoza@gmail.com', 'admin@correodistribuidoratridente.cl', 'pedidos.tridente2026@gmail.com');
-            """))
-            conn.execute(text(f"""
-                DELETE FROM {schema}.usuarios 
-                WHERE LOWER(correo) IN ('andres.cortes.meza.98@gmail.com', 'almabyabbie@gmail.com');
-            """))
-            conn.execute(text(f"""
-                UPDATE {schema}.usuarios 
-                SET recibe_pedido = false 
-                WHERE LOWER(correo) IN ('andres.cortes.meza.98@gmail.com', 'almabyabbie@gmail.com');
-            """))
+            # Limpieza y seguridad crítica protegida: Eliminar usuarios clientes solo si no tienen dependencias
+            try:
+                conn.execute(text(f"""
+                    DELETE FROM {schema}.usuarios 
+                    WHERE LOWER(correo) IN (
+                        SELECT LOWER(correo) FROM {schema}.clientes WHERE correo IS NOT NULL
+                    )
+                    AND LOWER(correo) NOT IN ('roderick.espinoza@gmail.com', 'admin@correodistribuidoratridente.cl', 'pedidos.tridente2026@gmail.com');
+                """))
+            except Exception:
+                pass
+
+            try:
+                conn.execute(text(f"""
+                    DELETE FROM {schema}.usuarios 
+                    WHERE LOWER(correo) IN ('andres.cortes.meza.98@gmail.com', 'almabyabbie@gmail.com');
+                """))
+            except Exception:
+                pass
+
+            try:
+                conn.execute(text(f"""
+                    UPDATE {schema}.usuarios 
+                    SET recibe_pedido = false 
+                    WHERE LOWER(correo) IN ('andres.cortes.meza.98@gmail.com', 'almabyabbie@gmail.com');
+                """))
+            except Exception:
+                pass
+
             try:
                 conn.execute(text(f"""
                     DO $$
@@ -60,6 +127,7 @@ async def lifespan(app: FastAPI):
                 """))
             except Exception:
                 pass
+
             conn.execute(text(f"""
                 CREATE TABLE IF NOT EXISTS {schema}.camila_logs (
                     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -85,61 +153,12 @@ async def lifespan(app: FastAPI):
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_whatsapp ON {schema}.camila_logs (whatsapp);"))
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_correo ON {schema}.camila_logs (correo);"))
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_estado ON {schema}.camila_logs (estado);"))
+    except Exception as exc:
+        logger.warning("No se pudo auto-aplicar columnas o logs de Camila: %s", exc)
 
-        # Asegurar tabla y secuencia para el módulo de Ticketera de forma 100% aislada
-        try:
-            with engine.begin() as conn:
-                conn.execute(text(f"CREATE SEQUENCE IF NOT EXISTS {schema}.ticket_seq START 1;"))
-                conn.execute(text(f"""
-                    CREATE TABLE IF NOT EXISTS {schema}.tickets (
-                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                        codigo VARCHAR(50) UNIQUE NOT NULL,
-                        titulo VARCHAR(200) NOT NULL,
-                        descripcion TEXT NOT NULL,
-                        tipo VARCHAR(20) NOT NULL,
-                        costo_clp NUMERIC(12, 0) NULL,
-                        dias_estimados INTEGER NULL,
-                        estado VARCHAR(30) NOT NULL DEFAULT 'ASIGNADO',
-                        urgente BOOLEAN NOT NULL DEFAULT false,
-                        creado_por_id UUID REFERENCES {schema}.usuarios(id) ON DELETE SET NULL,
-                        asignado_a_id UUID NOT NULL REFERENCES {schema}.usuarios(id) ON DELETE RESTRICT,
-                        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                        finalizado_at TIMESTAMPTZ NULL
-                    );
-                """))
-                conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_tickets_estado ON {schema}.tickets (estado);"))
-                conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_tickets_tipo ON {schema}.tickets (tipo);"))
-                conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_tickets_asignado_a_id ON {schema}.tickets (asignado_a_id);"))
-                conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_tickets_created_at ON {schema}.tickets (created_at DESC);"))
-                try:
-                    conn.execute(text(f"ALTER TABLE {schema}.tickets ALTER COLUMN dias_estimados DROP DEFAULT;"))
-                except Exception:
-                    pass
-
-                # Tabla de historial y auditoría para tickets
-                conn.execute(text(f"""
-                    CREATE TABLE IF NOT EXISTS {schema}.ticket_historial (
-                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                        ticket_id UUID NOT NULL REFERENCES {schema}.tickets(id) ON DELETE CASCADE,
-                        usuario_id UUID REFERENCES {schema}.usuarios(id) ON DELETE SET NULL,
-                        accion VARCHAR(50) NOT NULL,
-                        campo VARCHAR(50) NULL,
-                        valor_anterior TEXT NULL,
-                        valor_nuevo TEXT NULL,
-                        detalle TEXT NOT NULL,
-                        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                    );
-                """))
-                conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_ticket_historial_ticket_id ON {schema}.ticket_historial (ticket_id);"))
-                conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_ticket_historial_created_at ON {schema}.ticket_historial (created_at DESC);"))
-        except Exception as e_tick:
-            import logging
-            logging.getLogger(__name__).error("No se pudo auto-crear tablas de Ticketera: %s", e_tick)
-
+    # 3. BLOQUE: Imágenes en alta definición para la categoría DESECHABLES
+    try:
         with engine.begin() as conn:
-
-            # Actualizar imágenes en alta definición para la categoría DESECHABLES
             from pathlib import Path
             import base64
 
@@ -180,8 +199,7 @@ async def lifespan(app: FastAPI):
                             {"b64": b64_val, "codigo": cod}
                         )
     except Exception as exc:
-        import logging
-        logging.getLogger(__name__).warning("No se pudo auto-aplicar columnas en usuarios: %s", exc)
+        logger.warning("No se pudo actualizar imágenes de desechables: %s", exc)
 
     # Iniciar background task de cobranzas
     scheduler_task = asyncio.create_task(cobranzas_scheduler_loop())
