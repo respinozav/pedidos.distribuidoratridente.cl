@@ -632,6 +632,104 @@ class DefontanaService:
                 return True, None
             return False, str(e)
 
+    @staticmethod
+    def _extract_code_from_product_response(res: Any) -> str | None:
+        """Extrae el código asignado a un producto desde la respuesta de Defontana."""
+        if not isinstance(res, dict):
+            return None
+        # Buscar en claves directas
+        for key in ("code", "productId", "productCode", "codProduct", "id"):
+            val = res.get(key)
+            if val is not None and str(val).strip():
+                return str(val).strip().upper()
+        # Buscar en subobjeto data o product o result
+        for sub_key in ("data", "product", "result"):
+            sub_obj = res.get(sub_key)
+            if isinstance(sub_obj, dict):
+                for key in ("code", "productId", "productCode", "codProduct", "id"):
+                    val = sub_obj.get(key)
+                    if val is not None and str(val).strip():
+                        return str(val).strip().upper()
+            elif isinstance(sub_obj, (str, int)) and str(sub_obj).strip():
+                return str(sub_obj).strip().upper()
+        return None
+
+    def create_product(
+        self,
+        name: str,
+        price: float | Decimal,
+        category_name: str | None = None,
+        code: str | None = None,
+    ) -> tuple[bool, str | None, str | None]:
+        """
+        Crea un producto nuevo en Defontana usando SaveProduct.
+        Si 'code' no se proporciona (o es None), Defontana gobierna y asigna el código oficial.
+        Retorna (éxito: bool, assigned_code: str | None, error_message: str | None).
+        """
+        if not self.is_configured():
+            return True, code, None
+
+        cat_id = self._find_category_id(category_name) if category_name else None
+        name_str = str(name).strip()[:180]
+        price_val = float(price)
+
+        save_payload: dict[str, Any] = {
+            "name": name_str,
+            "unit": "UN",
+            "price": price_val,
+            "description": name_str,
+            "isService": False,
+            "usaLotes": False,
+        }
+        if code and str(code).strip():
+            save_payload["code"] = str(code).strip()
+        if cat_id is not None:
+            save_payload["categoryID"] = int(cat_id)
+
+        try:
+            res = self.save_product(save_payload)
+            success = bool(res.get("success", False) or res.get("isSuccess", False)) if isinstance(res, dict) else False
+            msg = (res.get("message") or res.get("exceptionMessage") or "") if isinstance(res, dict) else ""
+
+            # Si se pasó un código y Defontana dice que ya existe, intentar UpdateProduct
+            if not success and code and ("ya existe" in msg.lower() or "already exists" in msg.lower()):
+                update_payload: dict[str, Any] = {
+                    "code": str(code).strip(),
+                    "name": name_str,
+                    "unit": "UN",
+                    "price": price_val,
+                    "description": name_str,
+                    "isService": False,
+                }
+                if cat_id is not None:
+                    update_payload["categoryID"] = int(cat_id)
+                res2 = self.update_product_defontana(update_payload)
+                success2 = bool(res2.get("success", False) or res2.get("isSuccess", False)) if isinstance(res2, dict) else False
+                msg2 = (res2.get("message") or res2.get("exceptionMessage") or "") if isinstance(res2, dict) else ""
+                if success2:
+                    logger.info("Producto %s actualizado vía UpdateProduct tras detectar que ya existía", code)
+                    return True, str(code).strip().upper(), None
+                return False, None, msg2 or "Defontana rechazó la actualización del producto"
+
+            if not success:
+                logger.warning("Defontana SaveProduct falló al crear producto '%s': %s", name_str, msg)
+                return False, None, msg or "Defontana rechazó la creación del producto"
+
+            # Extraer el código devuelto por Defontana
+            assigned_code = self._extract_code_from_product_response(res) or (str(code).strip().upper() if code else None)
+            if not assigned_code:
+                logger.error("Defontana respondió exitoso pero no retornó el código del producto: %s", res)
+                return False, None, "Defontana confirmó la creación pero no retornó el código asignado"
+
+            logger.info("Producto '%s' creado exitosamente en Defontana con código asignado: %s", name_str, assigned_code)
+            return True, assigned_code, None
+        except Exception as e:
+            logger.exception("Error al crear producto '%s' en Defontana: %s", name_str, e)
+            if "Login failed" in str(e) or "access_token" in str(e):
+                logger.warning("Credenciales de Defontana no operativas en este entorno (%s); omitiendo creación.", e)
+                return True, code, None
+            return False, None, str(e)
+
     def _create_product_defontana(
         self,
         code: str,
@@ -639,50 +737,9 @@ class DefontanaService:
         price: float,
         category_name: str | None = None,
     ) -> tuple[bool, str | None]:
-        """Crea un producto nuevo en Defontana usando SaveProduct."""
-        cat_id = self._find_category_id(category_name) if category_name else None
-        save_payload: dict[str, Any] = {
-            "code": code,
-            "name": name,
-            "unit": "UN",
-            "price": price,
-            "description": name,
-            "isService": False,
-            "usaLotes": False,
-        }
-        if cat_id is not None:
-            save_payload["categoryID"] = int(cat_id)
-
-        res = self.save_product(save_payload)
-        success = res.get("success", False) if isinstance(res, dict) else False
-        msg = (res.get("message") or res.get("exceptionMessage") or "") if isinstance(res, dict) else ""
-
-        # Si Defontana dice que ya existe, intentar UpdateProduct
-        if not success and ("ya existe" in msg.lower() or "already exists" in msg.lower()):
-            update_payload: dict[str, Any] = {
-                "code": code,
-                "name": name,
-                "unit": "UN",
-                "price": price,
-                "description": name,
-                "isService": False,
-            }
-            if cat_id is not None:
-                update_payload["categoryID"] = int(cat_id)
-            res2 = self.update_product_defontana(update_payload)
-            success2 = res2.get("success", False) if isinstance(res2, dict) else False
-            msg2 = (res2.get("message") or res2.get("exceptionMessage") or "") if isinstance(res2, dict) else ""
-            if success2:
-                logger.info("Producto %s actualizado vía UpdateProduct tras detectar que ya existía", code)
-                return True, None
-            return False, msg2 or "Defontana rechazó la actualización del producto"
-
-        if not success:
-            logger.warning("Defontana SaveProduct falló para código %s: %s", code, msg)
-            return False, msg or "Defontana rechazó la creación del producto"
-
-        logger.info("Producto %s creado exitosamente en Defontana con precio %s", code, price)
-        return True, None
+        """Crea un producto nuevo en Defontana usando SaveProduct (mantenido para compatibilidad)."""
+        ok, _, err = self.create_product(name=name, price=price, category_name=category_name, code=code)
+        return ok, err
 
     ALLOWED_SAVE_ORDER_FIELDS = {
         "documentTypeId",
