@@ -124,6 +124,8 @@ from app.schemas.dto import (
     ProductInput,
     ProductOutput,
     ProductPage,
+    ProductStockUpdateItem,
+    ProductStockBatchInput,
     PublicidadInput,
     PublicidadOutput,
     PublicidadProductoOutput,
@@ -971,6 +973,86 @@ def list_stock_alert_products(
     )
     products = database.scalars(statement).all()
     return list(products)
+
+
+@router.patch("/admin/productos/{product_id}/stock", response_model=ProductOutput, tags=["Productos"])
+def update_single_product_stock(
+    product_id: UUID,
+    payload: ProductStockUpdateItem,
+    database: DatabaseSession,
+    _: AdminUser,
+) -> Producto:
+    """Actualiza el stock de un producto individual (reemplaza o suma stock)."""
+    product = database.scalar(
+        select(Producto)
+        .options(selectinload(Producto.categoria))
+        .where(Producto.id == product_id, Producto.eliminado_at.is_(None))
+    )
+    if not product:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Producto no encontrado")
+
+    if payload.tipo_ajuste == "AGREGAR":
+        product.cantidad = max(0, product.cantidad + payload.cantidad)
+    else:
+        product.cantidad = max(0, payload.cantidad)
+
+    database.commit()
+    database.refresh(product, ["categoria"])
+    invalidate_catalog_cache()
+
+    if product.cantidad > 1 and product.activo and not product.eliminado_at:
+        try:
+            procesar_avisos_stock_disponible(database, producto_id=product.id)
+        except Exception as e_stock:
+            logger.warning("Error al procesar avisos de stock en update_single_product_stock: %s", e_stock)
+
+    return product
+
+
+@router.patch("/admin/productos/stock-lote", response_model=list[ProductOutput], tags=["Productos"])
+def update_batch_product_stock(
+    payload: ProductStockBatchInput,
+    database: DatabaseSession,
+    _: AdminUser,
+) -> list[Producto]:
+    """Actualiza el stock de múltiples productos en lote (reemplazo o adición de stock)."""
+    if not payload.cambios:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No se enviaron productos para actualizar stock")
+
+    product_ids = [item.producto_id for item in payload.cambios]
+    products = database.scalars(
+        select(Producto)
+        .options(selectinload(Producto.categoria))
+        .where(Producto.id.in_(product_ids), Producto.eliminado_at.is_(None))
+    ).all()
+
+    product_map = {p.id: p for p in products}
+    updated_products = []
+
+    for item in payload.cambios:
+        product = product_map.get(item.producto_id)
+        if not product:
+            continue
+
+        if item.tipo_ajuste == "AGREGAR":
+            product.cantidad = max(0, product.cantidad + item.cantidad)
+        else:
+            product.cantidad = max(0, item.cantidad)
+
+        updated_products.append(product)
+
+    database.commit()
+    invalidate_catalog_cache()
+
+    for p in updated_products:
+        database.refresh(p, ["categoria"])
+        if p.cantidad > 1 and p.activo and not p.eliminado_at:
+            try:
+                procesar_avisos_stock_disponible(database, producto_id=p.id)
+            except Exception as e_stock:
+                logger.warning("Error al procesar avisos de stock para %s: %s", p.codigo, e_stock)
+
+    return updated_products
 
 
 @router.post("/productos", response_model=ProductOutput, status_code=status.HTTP_201_CREATED, tags=["Productos"])

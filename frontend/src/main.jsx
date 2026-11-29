@@ -641,8 +641,8 @@ const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  async function loadProducts() {
-    loadingService.show("Cargando....");
+  async function loadProducts(silent = false) {
+    if (!silent) loadingService.show("Cargando....");
     try {
       const { data } = await api.get("/admin/productos");
       setProducts(data);
@@ -650,11 +650,16 @@ const [error, setError] = useState("");
       setError("No fue posible cargar los productos.");
     } finally {
       setLoading(false);
-      loadingService.hide();
+      if (!silent) loadingService.hide();
     }
   }
 
-  useEffect(() => { loadProducts(); }, []);
+  useEffect(() => {
+    loadProducts();
+    const handleProductsUpdated = () => loadProducts(true);
+    window.addEventListener("products-updated", handleProductsUpdated);
+    return () => window.removeEventListener("products-updated", handleProductsUpdated);
+  }, []);
 
   function setField(field, value) {
     setForm((current) => ({ ...current, [field]: value }));
