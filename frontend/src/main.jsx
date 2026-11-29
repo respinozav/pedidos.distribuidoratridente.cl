@@ -847,8 +847,8 @@ const [error, setError] = useState("");
     searchField.className = "product-search";
     const searchInput = document.createElement("input");
     searchInput.className = "form-control";
-    searchInput.placeholder = "Buscar por nombre";
-    searchInput.setAttribute("aria-label", "Buscar producto por nombre");
+    searchInput.placeholder = "Buscar por producto o código";
+    searchInput.setAttribute("aria-label", "Buscar por producto o código");
     searchField.append(searchInput);
     const stockField = document.createElement("div");
     stockField.className = "product-stock-filter";
@@ -2074,7 +2074,7 @@ function AdminOrderManager({ initialOpenCrearPedidoVoz = false, onResetInitialOp
             <label className="form-label text-secondary small mb-1">Agregar Producto</label>
             <input
               className="form-control"
-              placeholder="Buscar por nombre..."
+              placeholder="Buscar por producto o código..."
               value={productSearch}
               onChange={(e) => setProductSearch(e.target.value)}
             />
@@ -2094,7 +2094,7 @@ function AdminOrderManager({ initialOpenCrearPedidoVoz = false, onResetInitialOp
                   >
                     <span>
                       <strong className="d-block text-truncate" style={{ maxWidth: "280px" }}>{prod.nombre}</strong>
-                      <small className="text-muted">{money.format(Number(prod.precio) || 0)}</small>
+                      <small className="text-muted">{prod.codigo ? `${prod.codigo} · ` : ""}{money.format(Number(prod.precio) || 0)}</small>
                     </span>
                     <Plus size={16} className="text-primary" />
                   </button>
@@ -3370,7 +3370,7 @@ useEffect(() => {
 
   const total = cart.reduce((sum, item) => sum + Number(item.precio_cliente ?? item.precio) * item.quantity, 0);
   return <main className="customer-app"><header className="customer-topbar"><div className="container d-flex align-items-center justify-content-between"><div className="customer-brand"><BrandMark /><strong>Distribuidora Tridente</strong></div><button className="btn btn-light btn-sm" onClick={loadOrders}><ClipboardList size={17} />Mis pedidos</button></div></header><div className="container py-4 py-lg-5"><header className="customer-heading"><p className="eyebrow">PORTAL DE PEDIDOS</p><h1>Hola, {customer.nombre}</h1><p>Selecciona los productos que necesitas para tu próximo despacho.</p></header>
-    {view === "orders" ? <section className="content-panel"><button className="btn btn-link px-0 mb-3" onClick={() => setView("shop")}>Volver al catálogo</button><h2>Pedidos pendientes</h2>{orders.length ? orders.map((order) => <article className="order-row" key={order.id}><strong>{order.estado}</strong><span>{money.format(order.total)}</span><span>{order.detalles.length} productos</span></article>) : <p className="text-secondary mb-0">No hay pedidos pendientes.</p>}</section> : <div className="row g-4"><section className="col-lg-8"><div className="search-field"><Search size={20} /><label htmlFor="search" className="visually-hidden">Buscar producto</label><input id="search" className="form-control form-control-lg" placeholder="Busca por nombre de producto" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
+    {view === "orders" ? <section className="content-panel"><button className="btn btn-link px-0 mb-3" onClick={() => setView("shop")}>Volver al catálogo</button><h2>Pedidos pendientes</h2>{orders.length ? orders.map((order) => <article className="order-row" key={order.id}><strong>{order.estado}</strong><span>{money.format(order.total)}</span><span>{order.detalles.length} productos</span></article>) : <p className="text-secondary mb-0">No hay pedidos pendientes.</p>}</section> : <div className="row g-4"><section className="col-lg-8"><div className="search-field"><Search size={20} /><label htmlFor="search" className="visually-hidden">Buscar producto</label><input id="search" className="form-control form-control-lg" placeholder="Buscar por producto o código" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
       <div className="product-grid mt-4">{products.map((product) => <article className="product" key={product.id}><div className={`product-image ${((product.categoria?.nombre || (typeof categoryName === 'function' ? categoryName(product.categoria_id) : '') || "").toUpperCase().trim() === "DESECHABLES") ? "product-image-desechables" : ""}`}>{product.imagen_url ? <img src={product.imagen_url} alt="" /> : <Package size={30} />}</div><div className="product-meta"><small>{product.codigo}</small>{product.tiene_caja && product.cantidad_caja ? <small className="product-caja-badge">Caja x{product.cantidad_caja}</small> : null}</div><h2>{product.nombre}</h2><strong>{money.format(product.precio_cliente ?? product.precio)}</strong><button className="btn btn-outline-primary mt-3" onClick={() => add(product)}><Plus size={17} />Agregar</button></article>)}</div></section>
       <aside className="col-lg-4">
         <div className="cart">
@@ -5171,7 +5171,7 @@ function Shop({ customer, onLogout, onProfileUpdated, vendorSession, onExitVendo
                         <Search size={18} />
                         <input
                           className="form-control"
-                          placeholder={isListening ? "🎙️ Escuchando... di el nombre del producto" : "Busca por nombre de producto..."}
+                          placeholder={isListening ? "🎙️ Escuchando... di el nombre o código del producto" : "Buscar por producto o código..."}
                           value={query}
                           onChange={(event) => setQuery(event.target.value)}
                         />
