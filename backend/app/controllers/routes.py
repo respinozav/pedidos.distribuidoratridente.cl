@@ -1055,43 +1055,92 @@ def update_batch_product_stock(
     return updated_products
 
 
+def get_next_product_code(database: DatabaseSession, defontana_service: DefontanaService | None = None) -> str:
+    """
+    Obtiene el siguiente código correlativo numérico disponible para un producto.
+    Calcula el correlativo a partir del máximo código numérico existente en la BD local,
+    y si Defontana está configurado, valida de forma proactiva contra el ERP que el código esté libre.
+    """
+    codes = database.scalars(select(Producto.codigo)).all()
+
+    max_num = 0
+    numeric_codes: set[int] = set()
+    for c in codes:
+        if c and str(c).strip().isdigit():
+            num = int(str(c).strip())
+            numeric_codes.add(num)
+            if num > max_num:
+                max_num = num
+
+    candidate_num = max_num + 1 if max_num > 0 else 1
+    max_attempts = 1000
+    attempts = 0
+
+    while attempts < max_attempts:
+        candidate_str = str(candidate_num)
+        # 1. Verificar si existe localmente (por número o string exacto)
+        if candidate_num in numeric_codes or database.scalar(
+            select(Producto.id).where(func.lower(Producto.codigo) == candidate_str.lower())
+        ):
+            candidate_num += 1
+            attempts += 1
+            continue
+
+        # 2. Si Defontana está configurado, verificar si ya existe en el ERP
+        if defontana_service and defontana_service.is_configured():
+            try:
+                existing_remote = defontana_service.resolve_product(candidate_str)
+                if existing_remote:
+                    # El código ya está ocupado en Defontana, probar el siguiente correlativo
+                    candidate_num += 1
+                    attempts += 1
+                    continue
+            except Exception as e:
+                logger.warning("Error al consultar existencia de código %s en Defontana: %s", candidate_str, e)
+
+        # Código libre tanto localmente como en Defontana
+        return candidate_str
+
+    return str(candidate_num)
+
+
 @router.post("/productos", response_model=ProductOutput, status_code=status.HTTP_201_CREATED, tags=["Productos"])
 def create_product(payload: ProductInput, database: DatabaseSession, _: AdminUser) -> Producto:
-    if payload.codigo:
-        duplicate = database.scalar(select(Producto.id).where(func.lower(Producto.codigo) == payload.codigo.lower()))
-        if duplicate:
-            raise HTTPException(status.HTTP_409_CONFLICT, "El código de producto ya existe")
-
     category = database.scalar(select(Categoria).where(Categoria.id == payload.categoria_id))
-    category_name = category.nombre if category else None
+    if not category:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Categoría no encontrada")
+    category_name = category.nombre
 
-    # Defontana gobierna la asignación del código del producto
     defontana_service = DefontanaService()
-    assigned_code = payload.codigo
+
+    # Si se envió un código explícito (ej. importación o manual)
+    if payload.codigo and payload.codigo.strip():
+        assigned_code = payload.codigo.strip().upper()
+        duplicate = database.scalar(select(Producto.id).where(func.lower(Producto.codigo) == assigned_code.lower()))
+        if duplicate:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"El código '{assigned_code}' ya existe en el sistema local")
+    else:
+        # Autogeneración de código correlativo para gobernanza de Defontana
+        assigned_code = get_next_product_code(database, defontana_service)
+
+    # Defontana gobierna la asignación y aceptación del producto
     if defontana_service.is_configured():
         ok, df_code, err = defontana_service.create_product(
             name=payload.nombre,
             price=payload.precio,
             category_name=category_name,
-            code=payload.codigo,
+            code=assigned_code,
         )
-        if not ok or not df_code:
-            logger.error("Defontana rechazó la creación del producto '%s': %s", payload.nombre, err)
+        if not ok:
+            logger.error("Defontana rechazó la creación del producto '%s' (código %s): %s", payload.nombre, assigned_code, err)
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 f"Defontana no aceptó la creación del producto: {err}",
             )
-        assigned_code = df_code
-    else:
-        # Fallback para entorno de desarrollo local sin Defontana configurado
-        if not assigned_code:
-            count = database.scalar(select(func.count(Producto.id))) or 0
-            assigned_code = f"AUTO-{count + 1}"
-            while database.scalar(select(Producto.id).where(Producto.codigo == assigned_code)):
-                count += 1
-                assigned_code = f"AUTO-{count + 1}"
+        if df_code:
+            assigned_code = df_code
 
-    # Validar que el código asignado no colisione localmente
+    # Validar que el código asignado no colisione localmente antes de persistir
     duplicate_assigned = database.scalar(
         select(Producto.id).where(func.lower(Producto.codigo) == assigned_code.lower())
     )

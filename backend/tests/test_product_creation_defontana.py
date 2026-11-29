@@ -14,15 +14,23 @@ from app.services.defontana_service import DefontanaService
 
 
 def test_create_product_endpoint_without_code_gets_assigned_code_from_defontana():
-    """Valida que al crear un producto sin código, Defontana lo gobierna, retorna el código asignado y se persiste localmente."""
+    """Valida que al crear un producto sin código, el sistema calcula el siguiente correlativo, lo envía a Defontana y se persiste localmente si es aceptado."""
     fake_category_id = uuid4()
     fake_cat = Categoria(id=fake_category_id, nombre="BEBIDAS", activo=True)
     fake_admin = Usuario(id=uuid4(), nombre="Admin", activo=True)
 
     mock_db = MagicMock()
+    # 1. database.scalar(select(Categoria)) -> fake_cat
+    # 2. get_next_product_code:
+    #    database.scalars(select(Producto.codigo)).all() -> ["714"]
+    #    database.scalar(select(Producto.id).where(Producto.codigo == '715')) -> None (libre)
+    # 3. duplicate_assigned check:
+    #    database.scalar(select(Producto.id).where(Producto.codigo == '715')) -> None
+    mock_db.scalars.return_value.all.return_value = ["714"]
     mock_db.scalar.side_effect = [
         fake_cat,  # Categoría encontrada
-        None,      # No colisión local con código asignado por Defontana ('715')
+        None,      # No colisión local con '715' en get_next_product_code
+        None,      # No colisión local previa a persistir
     ]
 
     payload = ProductInput(
@@ -42,20 +50,21 @@ def test_create_product_endpoint_without_code_gets_assigned_code_from_defontana(
 
         mock_instance = MockDefontanaService.return_value
         mock_instance.is_configured.return_value = True
-        # Defontana responde exitosamente y retorna el código '715' asignado por su ERP
+        mock_instance.resolve_product.return_value = None  # Código '715' libre en Defontana
+        # Defontana responde exitosamente confirmando el código '715'
         mock_instance.create_product.return_value = (True, "715", None)
         MockRepo.return_value.add.side_effect = lambda entity: entity
 
         created = create_product(payload=payload, database=mock_db, _=fake_admin)
 
-        # 1. Verifica que se invocó create_product en Defontana con código None
+        # 1. Verifica que se invocó create_product en Defontana con el código correlativo 715
         mock_instance.create_product.assert_called_once_with(
             name="BEBIDA COLA 500ML",
             price=Decimal("1500"),
             category_name="BEBIDAS",
-            code=None,
+            code="715",
         )
-        # 2. Verifica que se persistió en la BD local con el código asignado por Defontana
+        # 2. Verifica que se persistió en la BD local con el código 715 tras aprobación de Defontana
         mock_db.commit.assert_called_once()
         assert created.codigo == "715"
         assert created.precio == Decimal("1500")
@@ -70,8 +79,10 @@ def test_create_product_endpoint_blocks_save_when_defontana_rejects():
     fake_admin = Usuario(id=uuid4(), nombre="Admin", activo=True)
 
     mock_db = MagicMock()
+    mock_db.scalars.return_value.all.return_value = ["714"]
     mock_db.scalar.side_effect = [
         fake_cat,  # Categoría encontrada
+        None,      # No colisión local con '715'
     ]
 
     payload = ProductInput(
@@ -89,6 +100,7 @@ def test_create_product_endpoint_blocks_save_when_defontana_rejects():
 
         mock_instance = MockDefontanaService.return_value
         mock_instance.is_configured.return_value = True
+        mock_instance.resolve_product.return_value = None
         mock_instance.create_product.return_value = (False, None, "Categoría rechazada por ERP Defontana")
 
         # Debe lanzar HTTPException 400 y NO guardar nada en la BD
@@ -108,16 +120,16 @@ def test_create_product_endpoint_blocks_save_when_defontana_rejects():
 
 
 def test_create_product_endpoint_local_dev_fallback_without_defontana():
-    """Valida que en ambiente local sin Defontana configurado, genera un código correlativo sin bloquear."""
+    """Valida que en ambiente local sin Defontana configurado, genera el siguiente correlativo numérico sin bloquear."""
     fake_category_id = uuid4()
     fake_cat = Categoria(id=fake_category_id, nombre="CONFITES", activo=True)
     fake_admin = Usuario(id=uuid4(), nombre="Admin", activo=True)
 
     mock_db = MagicMock()
+    mock_db.scalars.return_value.all.return_value = ["5"]
     mock_db.scalar.side_effect = [
         fake_cat,  # Categoría encontrada
-        5,         # count de productos existentes
-        None,      # Comprobación de colisión de AUTO-6 (no existe)
+        None,      # No colisión local con '6'
         None,      # duplicate check
     ]
 
@@ -144,14 +156,14 @@ def test_create_product_endpoint_local_dev_fallback_without_defontana():
 
         mock_instance.create_product.assert_not_called()
         mock_db.commit.assert_called_once()
-        assert created.codigo == "AUTO-6"
+        assert created.codigo == "6"
         assert created.nombre == "CHOCOLATE DE PRUEBA LOCAL"
 
     print("  [OK] test_create_product_endpoint_local_dev_fallback_without_defontana")
 
 
-def test_defontana_service_create_product_extracts_code_and_omits_manual_code():
-    """Valida que DefontanaService.create_product no envíe 'code' y extraiga el código asignado retornado por Defontana."""
+def test_defontana_service_create_product_sends_assigned_code_and_extracts_response():
+    """Valida que DefontanaService.create_product envíe el código en el payload requerido por Articulo_sale_saveProduct."""
     service = DefontanaService()
     captured_payload = {}
 
@@ -168,13 +180,13 @@ def test_defontana_service_create_product_extracts_code_and_omits_manual_code():
             name="DETERGENTE LIQUIDO 3L",
             price=Decimal("4990"),
             category_name="LIMPIEZA",
-            code=None,
+            code="840",
         )
 
         assert ok is True
         assert assigned_code == "840"
         assert err is None
-        assert "code" not in captured_payload  # No se forzó código manual
+        assert captured_payload["code"] == "840"  # Código presente en payload para evitar excepción de EF Core
         assert captured_payload["name"] == "DETERGENTE LIQUIDO 3L"
         assert captured_payload["price"] == 4990.0
         assert captured_payload["unit"] == "UN"
@@ -182,7 +194,24 @@ def test_defontana_service_create_product_extracts_code_and_omits_manual_code():
         assert captured_payload["isService"] is False
         assert captured_payload["usaLotes"] is False
 
-    print("  [OK] test_defontana_service_create_product_extracts_code_and_omits_manual_code")
+    print("  [OK] test_defontana_service_create_product_sends_assigned_code_and_extracts_response")
+
+
+def test_defontana_service_create_product_requires_code():
+    """Valida que DefontanaService.create_product exija código para evitar fallo de tracking en el ERP."""
+    service = DefontanaService()
+    with patch.object(service, "is_configured", return_value=True):
+        ok, assigned_code, err = service.create_product(
+            name="PRODUCTO SIN CODIGO",
+            price=Decimal("1000"),
+            category_name="CONFITES",
+            code=None,
+        )
+        assert ok is False
+        assert assigned_code is None
+        assert "requiere un código" in err
+
+    print("  [OK] test_defontana_service_create_product_requires_code")
 
 
 def test_defontana_service_create_product_handles_rejection():
@@ -200,7 +229,7 @@ def test_defontana_service_create_product_handles_rejection():
             name="PRODUCTO RECHAZADO",
             price=Decimal("1000"),
             category_name="ERROR",
-            code=None,
+            code="999",
         )
 
         assert ok is False
@@ -215,6 +244,7 @@ if __name__ == "__main__":
     test_create_product_endpoint_without_code_gets_assigned_code_from_defontana()
     test_create_product_endpoint_blocks_save_when_defontana_rejects()
     test_create_product_endpoint_local_dev_fallback_without_defontana()
-    test_defontana_service_create_product_extracts_code_and_omits_manual_code()
+    test_defontana_service_create_product_sends_assigned_code_and_extracts_response()
+    test_defontana_service_create_product_requires_code()
     test_defontana_service_create_product_handles_rejection()
     print("\n¡TODAS LAS PRUEBAS DE CREACION DE PRODUCTO GOBERNADA POR DEFONTANA PASARON CON EXITO!\n")
