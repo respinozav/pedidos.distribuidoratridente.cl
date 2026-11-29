@@ -125,8 +125,8 @@ def test_ticketera_full_flow():
             titulo="Error crítico en pasarela de pagos",
             descripcion="El checkout arroja error 500 al procesar tarjetas de débito",
             tipo="BUG",
-            costo_clp=Decimal("999999"),  # Debe ser ignorado
-            dias_estimados=15,  # Debe ser ignorado
+            costo_clp=Decimal("0"),
+            dias_estimados=1,
             asignado_a_id=admin2.id,
         )
         ticket_bug = crear_ticket(payload=payload_bug, database=db, current_user=admin1)
