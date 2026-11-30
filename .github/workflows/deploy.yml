@@ -56,6 +56,8 @@ jobs:
           host: ${{ vars.AWS_HOST || secrets.AWS_HOST }}
           username: ${{ vars.AWS_USERNAME || secrets.AWS_USERNAME }}
           key: ${{ secrets.AWS_PRIVATE_KEY }}
+          command_timeout: 30m
+          timeout: 60s
           envs: DEPLOY_ENV,DEPLOY_BRANCH,AWS_HOST_BD,AWS_SCHEME_BD,AWS_USER_BD,AWS_PASSWORD_BD,DEFONTANA_API_BASE_URL,DEFONTANA_CLIENT_ID,DEFONTANA_COMPANY_ID,DEFONTANA_API_USER,DEFONTANA_API_PASSWORD,GEMINI_API_KEY,GEMINI_MODEL,JWT_SECRET_KEY,CORS_ORIGINS
           script: |
             set +e
