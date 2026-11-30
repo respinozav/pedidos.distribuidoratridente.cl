@@ -300,11 +300,8 @@ def enhance_image_studio_local(image_bytes: bytes) -> Image.Image:
     else:
         cropped = rgb_img
 
-    # 3. Super-nitidez, color y contraste de estudio
-    enhanced = cropped.filter(ImageFilter.UnsharpMask(radius=1.2, percent=160, threshold=2))
-    enhanced = ImageEnhance.Sharpness(enhanced).enhance(1.25)
-    enhanced = ImageEnhance.Contrast(enhanced).enhance(1.08)
-    enhanced = ImageEnhance.Color(enhanced).enhance(1.10)
+    # 3. Realce sutil y natural de nitidez comercial (sin distorsionar ni crear halos)
+    enhanced = ImageEnhance.Sharpness(cropped).enhance(1.08)
 
     # 4. Canvas cuadrado centrado 1:1 (88% del canvas)
     target_dim = min(MAX_INITIAL_DIM, max(800, max(enhanced.size)))
@@ -391,11 +388,8 @@ def enhance_image_local_rembg(image_bytes: bytes) -> tuple[Image.Image, str]:
         base_img = enhance_image_studio_local(image_bytes)
         used_method = "ia_local_rembg"
 
-    # Restauración visual de estudio con Pillow según especificaciones del prompt
-    enhanced = ImageOps.autocontrast(base_img, cutoff=1)
-    enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=1.6, percent=140, threshold=3))
-    enhanced = ImageEnhance.Contrast(enhanced).enhance(1.08)
-    enhanced = ImageEnhance.Color(enhanced).enhance(1.10)
+    # Realce sutil y natural de nitidez comercial (preservando 100% los colores originales sin halos oscuros)
+    enhanced = ImageEnhance.Sharpness(base_img).enhance(1.08)
 
     return enhanced, used_method
 
