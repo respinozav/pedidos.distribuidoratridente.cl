@@ -16,7 +16,7 @@ import os
 import re
 from typing import Any, Optional, Tuple
 
-from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps
+from PIL import Image
 
 from app.core.config import get_settings
 
@@ -101,11 +101,12 @@ def call_gemini_image_edit(
     api_key: str,
     prompt: str = PROMPT_MEJORA_CATALOGO,
     timeout_seconds: float = 30.0
-) -> bytes:
+) -> tuple[bytes, str]:
     """
     Envía la imagen a Gemini usando el SDK oficial google-genai para transformar
     y restaurar el producto sobre fondo blanco puro.
     NO realiza fallbacks silenciosos: si falla, propaga el error detallado.
+    Retorna (bytes_imagen_ia, nombre_modelo_utilizado).
     """
     if not GENAI_AVAILABLE:
         raise RuntimeError("El paquete 'google-genai' no está disponible o instalado en el entorno.")
@@ -144,7 +145,7 @@ def call_gemini_image_edit(
                                 mime = getattr(part.inline_data, "mime_type", "desconocido")
                                 print(f"[IA-OPTIMIZER] ¡ÉXITO! Modelo '{model_name}' devolvió nueva imagen ({len(out_bytes)} bytes, mime={mime}).")
                                 logger.info("[IA-OPTIMIZER] ¡ÉXITO! Modelo '%s' devolvió nueva imagen (%d bytes, mime=%s).", model_name, len(out_bytes), mime)
-                                return out_bytes
+                                return out_bytes, model_name
 
             cand_info = ""
             if response.candidates:
@@ -156,10 +157,18 @@ def call_gemini_image_edit(
             err_text = str(exc)
             print(f"[IA-OPTIMIZER] Falló modelo '{model_name}': {err_text}")
             logger.warning("[IA-OPTIMIZER] Falló modelo '%s': %s", model_name, err_text)
-            # Si el modelo no existe (404 / NOT_FOUND) o 503, intentar el siguiente
+
+            # Si es 429 cuota agotada o RESOURCE_EXHAUSTED, fallar de inmediato sin perder tiempo probando otros modelos
+            if "429" in err_text or "RESOURCE_EXHAUSTED" in err_text or "quota" in err_text.lower():
+                raise RuntimeError(
+                    f"Cuota de Gemini excedida (429 RESOURCE_EXHAUSTED) en modelo '{model_name}': {err_text}"
+                ) from exc
+
+            # Si el modelo no existe (404 / NOT_FOUND) o 503, intentar el siguiente candidato
             if "404" in err_text or "NOT_FOUND" in err_text or "503" in err_text:
                 continue
-            # Si es 429 cuota agotada o 401/403 de autenticación, romper de inmediato para reportar el error exacto
+
+            # Para otros errores (ej. autenticación 401/403 o validación), romper de inmediato
             break
 
     raise RuntimeError(f"Fallo en llamada a Gemini AI: {last_error}")
@@ -205,56 +214,6 @@ def ensure_white_background_and_rgb(img: Image.Image) -> Image.Image:
                     pixels[x, y] = (255, 255, 255)
 
     return rgb_img
-
-
-def fallback_enhance_pillow(image_bytes: bytes) -> Image.Image:
-    """
-    Estudio fotográfico local con Pillow (solo para utilidades offline, NO usado como fallback en endpoint).
-    Aísla el producto, limpia el fondo a blanco puro #FFFFFF, centra en canvas 1:1
-    y aplica realce de nitidez, contraste y color sin inventar artefactos.
-    """
-    raw_img = Image.open(io.BytesIO(image_bytes))
-    rgb_img = ensure_white_background_and_rgb(raw_img)
-
-    bg = Image.new("RGB", rgb_img.size, (255, 255, 255))
-    diff = ImageChops.difference(rgb_img, bg)
-    bbox = diff.getbbox()
-
-    if bbox:
-        w_b, h_b = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        pad = max(4, int(max(w_b, h_b) * 0.03))
-        crop_box = (
-            max(0, bbox[0] - pad),
-            max(0, bbox[1] - pad),
-            min(rgb_img.width, bbox[2] + pad),
-            min(rgb_img.height, bbox[3] + pad),
-        )
-        cropped = rgb_img.crop(crop_box)
-    else:
-        cropped = rgb_img
-
-    enhanced = cropped.filter(ImageFilter.UnsharpMask(radius=1.0, percent=150, threshold=3))
-    enhanced = ImageEnhance.Sharpness(enhanced).enhance(1.20)
-    enhanced = ImageEnhance.Contrast(enhanced).enhance(1.05)
-    enhanced = ImageEnhance.Color(enhanced).enhance(1.08)
-
-    target_dim = min(MAX_INITIAL_DIM, max(800, max(enhanced.size)))
-    canvas = Image.new("RGB", (target_dim, target_dim), (255, 255, 255))
-
-    fill_dim = int(target_dim * 0.86)
-    aspect = enhanced.width / enhanced.height if enhanced.height else 1.0
-    if enhanced.width >= enhanced.height:
-        new_w = fill_dim
-        new_h = max(1, int(new_w / aspect))
-    else:
-        new_h = fill_dim
-        new_w = max(1, int(new_h * aspect))
-
-    resized_prod = enhanced.resize((new_w, new_h), Image.Resampling.LANCZOS)
-    offset = ((target_dim - new_w) // 2, (target_dim - new_h) // 2)
-    canvas.paste(resized_prod, offset)
-
-    return canvas
 
 
 def compress_to_jpg_strict(
@@ -344,27 +303,27 @@ def process_product_image_ai(
     logger.info("[IA-OPTIMIZER] Iniciando mejora de imagen con Gemini. Tamaño entrada: %s KB. Categoría: %s", orig_kb, category_name or 'N/A')
 
     # Llamada obligatoria a Gemini (si falla, lanza RuntimeError)
-    ai_bytes = call_gemini_image_edit(image_bytes, api_key=api_key)
+    ai_bytes, used_model = call_gemini_image_edit(image_bytes, api_key=api_key)
 
     if not ai_bytes:
         raise RuntimeError("Gemini no devolvió bytes de imagen válidos.")
 
     ai_kb = round(len(ai_bytes) / 1024.0, 1)
-    print(f"[IA-OPTIMIZER] Procesando imagen devuelta por IA con Pillow ({ai_kb} KB)...")
-    logger.info("[IA-OPTIMIZER] Procesando imagen devuelta por IA con Pillow (%s KB)...", ai_kb)
+    print(f"[IA-OPTIMIZER] Procesando imagen devuelta por IA {used_model} con Pillow ({ai_kb} KB)...")
+    logger.info("[IA-OPTIMIZER] Procesando imagen devuelta por IA %s con Pillow (%s KB)...", used_model, ai_kb)
 
     try:
         ai_img = Image.open(io.BytesIO(ai_bytes))
         final_img = ensure_white_background_and_rgb(ai_img)
     except Exception as exc:
-        raise RuntimeError(f"No fue posible abrir la imagen devuelta por Gemini: {exc}") from exc
+        raise RuntimeError(f"No fue posible abrir la imagen devuelta por Gemini ({used_model}): {exc}") from exc
 
     # Compresión estricta a JPG <= 100 KB
     compressed_bytes, final_w, final_h = compress_to_jpg_strict(final_img, max_bytes=MAX_BYTES)
     peso_kb = round(len(compressed_bytes) / 1024.0, 1)
 
-    print(f"[IA-OPTIMIZER] Compresión final exitosa: {peso_kb} KB ({final_w}x{final_h} px). Original: {orig_kb} KB.")
-    logger.info("[IA-OPTIMIZER] Compresión final exitosa: %s KB (%dx%d px). Original: %s KB.", peso_kb, final_w, final_h, orig_kb)
+    print(f"[IA-OPTIMIZER] Compresión final exitosa: {peso_kb} KB ({final_w}x{final_h} px). Original: {orig_kb} KB. Modelo: {used_model}.")
+    logger.info("[IA-OPTIMIZER] Compresión final exitosa: %s KB (%dx%d px). Original: %s KB. Modelo: %s.", peso_kb, final_w, final_h, orig_kb, used_model)
 
     final_b64 = base64.b64encode(compressed_bytes).decode("utf-8")
 
@@ -374,6 +333,6 @@ def process_product_image_ai(
         "ancho": final_w,
         "alto": final_h,
         "formato": "JPEG",
-        "metodo": "gemini",
-        "mensaje": "Imagen mejorada exitosamente con IA Gemini sobre fondo blanco puro (#FFFFFF) y optimizada a catálogo (JPG <= 100 KB).",
+        "metodo": f"gemini ({used_model})",
+        "mensaje": f"Imagen mejorada exitosamente con IA Gemini ({used_model}) sobre fondo blanco puro (#FFFFFF) y optimizada a catálogo (JPG <= 100 KB).",
     }

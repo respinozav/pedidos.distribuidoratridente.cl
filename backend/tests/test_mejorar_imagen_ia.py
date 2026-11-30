@@ -15,6 +15,7 @@ from app.controllers.routes import router
 from app.api.dependencies import get_current_admin
 from app.models.entities import Rol, Usuario
 from app.services.image_optimizer_ia import (
+    call_gemini_image_edit,
     clean_base64_string,
     compress_to_jpg_strict,
     ensure_white_background_and_rgb,
@@ -105,7 +106,7 @@ def test_process_product_image_ai_raises_on_gemini_error():
 
 
 def test_process_product_image_ai_gemini_success():
-    """Valida que cuando Gemini responda exitosamente, se retorne con método gemini y <= 100 KB."""
+    """Valida que cuando Gemini responda exitosamente, se retorne con el modelo exacto y <= 100 KB."""
     raw_b64 = make_test_image_base64(300, 300)
     ai_simulated_img = Image.new("RGB", (400, 400), (255, 255, 255))
     ai_buf = io.BytesIO()
@@ -113,13 +114,13 @@ def test_process_product_image_ai_gemini_success():
     ai_bytes = ai_buf.getvalue()
 
     with patch("app.services.image_optimizer_ia.get_gemini_api_key", return_value="fake-api-key"), \
-         patch("app.services.image_optimizer_ia.call_gemini_image_edit", return_value=ai_bytes):
+         patch("app.services.image_optimizer_ia.call_gemini_image_edit", return_value=(ai_bytes, "gemini-2.5-flash-image")):
 
         result = process_product_image_ai(raw_b64)
 
-        assert result["metodo"] == "gemini"
+        assert result["metodo"] == "gemini (gemini-2.5-flash-image)"
         assert result["peso_kb"] <= 100.0
-        assert "IA Gemini" in result["mensaje"]
+        assert "gemini-2.5-flash-image" in result["mensaje"]
         assert result["ancho"] > 0
         assert result["alto"] > 0
 
@@ -148,7 +149,7 @@ def test_endpoint_mejorar_imagen_success():
     ai_bytes = ai_buf.getvalue()
 
     with patch("app.services.image_optimizer_ia.get_gemini_api_key", return_value="fake-api-key"), \
-         patch("app.services.image_optimizer_ia.call_gemini_image_edit", return_value=ai_bytes):
+         patch("app.services.image_optimizer_ia.call_gemini_image_edit", return_value=(ai_bytes, "gemini-2.5-flash-image")):
 
         response = client.post(
             "/api/productos/mejorar-imagen",
@@ -160,7 +161,8 @@ def test_endpoint_mejorar_imagen_success():
         assert "imagen_base64" in data
         assert data["peso_kb"] <= 100.0
         assert data["formato"] == "JPEG"
-        assert data["metodo"] == "gemini"
+        assert data["metodo"] == "gemini (gemini-2.5-flash-image)"
+        assert "gemini-2.5-flash-image" in data["mensaje"]
         assert data["ancho"] > 0
         assert data["alto"] > 0
 
@@ -198,6 +200,58 @@ def test_endpoint_mejorar_imagen_error_propagates_502():
         assert "429" in detail or "RESOURCE_EXHAUSTED" in detail
 
 
+def test_call_gemini_image_edit_abort_immediately_on_429():
+    """Valida que call_gemini_image_edit lance error de inmediato en 429 sin llamar a otros modelos."""
+    calls = []
+    mock_client = MagicMock()
+
+    def mock_generate(model, contents, config):
+        calls.append(model)
+        raise Exception("429 RESOURCE_EXHAUSTED Quota exceeded")
+
+    mock_client.models.generate_content.side_effect = mock_generate
+
+    with patch("app.services.image_optimizer_ia.genai.Client", return_value=mock_client), \
+         patch("app.services.image_optimizer_ia.GENAI_AVAILABLE", True):
+        try:
+            call_gemini_image_edit(b"fakebytes", api_key="fake-key")
+            raise AssertionError("Debió fallar con 429")
+        except RuntimeError as exc:
+            assert "429" in str(exc)
+            # Solo debió probar el primer modelo ("gemini-2.5-flash-image") y abortar inmediatamente
+            assert len(calls) == 1
+            assert calls[0] == "gemini-2.5-flash-image"
+
+
+def test_call_gemini_image_edit_tries_next_on_404():
+    """Valida que si el primer modelo da 404 NOT_FOUND, pruebe el siguiente candidato."""
+    calls = []
+    mock_client = MagicMock()
+
+    mock_part = MagicMock()
+    mock_part.inline_data.data = b"image_output"
+    mock_part.inline_data.mime_type = "image/jpeg"
+    mock_candidate = MagicMock()
+    mock_candidate.content.parts = [mock_part]
+    mock_resp = MagicMock()
+    mock_resp.candidates = [mock_candidate]
+
+    def mock_generate(model, contents, config):
+        calls.append(model)
+        if model == "gemini-2.5-flash-image":
+            raise Exception("404 Model not found")
+        return mock_resp
+
+    mock_client.models.generate_content.side_effect = mock_generate
+
+    with patch("app.services.image_optimizer_ia.genai.Client", return_value=mock_client), \
+         patch("app.services.image_optimizer_ia.GENAI_AVAILABLE", True):
+        out_bytes, model_used = call_gemini_image_edit(b"fakebytes", api_key="fake-key")
+        assert out_bytes == b"image_output"
+        assert model_used == "gemini-3.1-flash-image"
+        assert len(calls) == 2
+
+
 if __name__ == "__main__":
     print("Ejecutando pruebas unitarias de test_mejorar_imagen_ia...")
     test_clean_base64_string_with_and_without_prefix()
@@ -218,4 +272,8 @@ if __name__ == "__main__":
     print("PASS: test_endpoint_mejorar_imagen_success")
     test_endpoint_mejorar_imagen_error_propagates_502()
     print("PASS: test_endpoint_mejorar_imagen_error_propagates_502")
-    print("¡TODAS LAS PRUEBAS PASARON EXITOSAMENTE!")
+    test_call_gemini_image_edit_abort_immediately_on_429()
+    print("PASS: test_call_gemini_image_edit_abort_immediately_on_429")
+    test_call_gemini_image_edit_tries_next_on_404()
+    print("PASS: test_call_gemini_image_edit_tries_next_on_404")
+    print("¡TODAS LAS PRUEBAS (11/11) PASARON EXITOSAMENTE!")
