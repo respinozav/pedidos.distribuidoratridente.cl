@@ -303,8 +303,8 @@ def enhance_image_studio_local(image_bytes: bytes) -> Image.Image:
     # 3. Realce sutil y natural de nitidez comercial (sin distorsionar ni crear halos)
     enhanced = ImageEnhance.Sharpness(cropped).enhance(1.08)
 
-    # 4. Canvas cuadrado centrado 1:1 (88% del canvas)
-    target_dim = min(MAX_INITIAL_DIM, max(800, max(enhanced.size)))
+    # 4. Canvas cuadrado centrado 1:1 en alta definición (1000x1000 px, 88% ocupación)
+    target_dim = MAX_INITIAL_DIM
     canvas = Image.new("RGB", (target_dim, target_dim), (255, 255, 255))
     fill_dim = int(target_dim * 0.88)
     aspect = enhanced.width / enhanced.height if enhanced.height else 1.0
@@ -363,8 +363,8 @@ def enhance_image_local_rembg(image_bytes: bytes) -> tuple[Image.Image, str]:
         else:
             cropped = segmented_img
 
-        # Lienzo blanco puro #FFFFFF centrado 1:1
-        target_dim = min(MAX_INITIAL_DIM, max(800, max(cropped.size)))
+        # Lienzo blanco puro #FFFFFF centrado 1:1 en alta definición (1000x1000 px)
+        target_dim = MAX_INITIAL_DIM
         canvas = Image.new("RGB", (target_dim, target_dim), (255, 255, 255))
         fill_dim = int(target_dim * 0.88)
         aspect = cropped.width / cropped.height if cropped.height else 1.0
