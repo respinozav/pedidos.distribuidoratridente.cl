@@ -300,8 +300,12 @@ def enhance_image_studio_local(image_bytes: bytes) -> Image.Image:
     else:
         cropped = rgb_img
 
-    # 3. Realce sutil y natural de nitidez comercial (sin distorsionar ni crear halos)
-    enhanced = ImageEnhance.Sharpness(cropped).enhance(1.08)
+    # 3. Mejora visual de estudio comercial en el producto: iluminación, contraste, color vivo y micro-enfoque
+    bright = ImageEnhance.Brightness(cropped).enhance(1.06)
+    contrasted = ImageEnhance.Contrast(bright).enhance(1.14)
+    colored = ImageEnhance.Color(contrasted).enhance(1.22)
+    sharp = colored.filter(ImageFilter.UnsharpMask(radius=0.7, percent=125, threshold=1))
+    enhanced = ImageEnhance.Sharpness(sharp).enhance(1.15)
 
     # 4. Canvas cuadrado centrado 1:1 en alta definición (1000x1000 px, 88% ocupación)
     target_dim = MAX_INITIAL_DIM
@@ -363,19 +367,38 @@ def enhance_image_local_rembg(image_bytes: bytes) -> tuple[Image.Image, str]:
         else:
             cropped = segmented_img
 
+        # Mejora visual de estudio comercial sobre el producto aislado (sin alterar el fondo)
+        if "A" in cropped.mode:
+            r, g, b, alpha = cropped.split()
+            rgb_prod = Image.merge("RGB", (r, g, b))
+        else:
+            rgb_prod = cropped.convert("RGB")
+            alpha = None
+
+        bright = ImageEnhance.Brightness(rgb_prod).enhance(1.06)
+        contrasted = ImageEnhance.Contrast(bright).enhance(1.14)
+        colored = ImageEnhance.Color(contrasted).enhance(1.22)
+        sharp = colored.filter(ImageFilter.UnsharpMask(radius=0.7, percent=125, threshold=1))
+        sharp = ImageEnhance.Sharpness(sharp).enhance(1.15)
+
+        if alpha is not None:
+            enhanced_prod = Image.merge("RGBA", (*sharp.split(), alpha))
+        else:
+            enhanced_prod = sharp
+
         # Lienzo blanco puro #FFFFFF centrado 1:1 en alta definición (1000x1000 px)
         target_dim = MAX_INITIAL_DIM
         canvas = Image.new("RGB", (target_dim, target_dim), (255, 255, 255))
         fill_dim = int(target_dim * 0.88)
-        aspect = cropped.width / cropped.height if cropped.height else 1.0
-        if cropped.width >= cropped.height:
+        aspect = enhanced_prod.width / enhanced_prod.height if enhanced_prod.height else 1.0
+        if enhanced_prod.width >= enhanced_prod.height:
             new_w = fill_dim
             new_h = max(1, int(new_w / aspect))
         else:
             new_h = fill_dim
             new_w = max(1, int(new_h * aspect))
 
-        resized_prod = cropped.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        resized_prod = enhanced_prod.resize((new_w, new_h), Image.Resampling.LANCZOS)
         offset = ((target_dim - new_w) // 2, (target_dim - new_h) // 2)
         if "A" in resized_prod.mode:
             canvas.paste(resized_prod, offset, mask=resized_prod.split()[-1])
@@ -388,10 +411,7 @@ def enhance_image_local_rembg(image_bytes: bytes) -> tuple[Image.Image, str]:
         base_img = enhance_image_studio_local(image_bytes)
         used_method = "ia_local_rembg"
 
-    # Realce sutil y natural de nitidez comercial (preservando 100% los colores originales sin halos oscuros)
-    enhanced = ImageEnhance.Sharpness(base_img).enhance(1.08)
-
-    return enhanced, used_method
+    return base_img, used_method
 
 
 def compress_to_jpg_strict(
