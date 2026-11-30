@@ -904,23 +904,23 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
             <table className="table align-middle mb-0" style={{ fontSize: "0.88rem" }}>
               <thead style={{ backgroundColor: "#f1f5f9", borderBottom: "2px solid #e2e8f0" }}>
                 <tr>
-                  <th style={{ width: "180px", padding: "12px 14px", color: "#475569", fontWeight: 700, whiteSpace: "nowrap" }}>
-                    CÓDIGO / TIPO
+                  <th style={{ minWidth: "220px", padding: "12px 14px", color: "#475569", fontWeight: 700, whiteSpace: "nowrap" }}>
+                    Código / Tipo / Título
                   </th>
                   <th style={{ minWidth: "160px", color: "#475569", fontWeight: 700 }}>
-                    RESPONSABLE
+                    Responsable
                   </th>
                   <th style={{ width: "140px", color: "#475569", fontWeight: 700 }}>
-                    PLAZO / COSTO
+                    Plazo / Costo
                   </th>
                   <th style={{ width: "130px", color: "#475569", fontWeight: 700 }}>
-                    ESTADO
+                    Estado
                   </th>
                   <th style={{ minWidth: "190px", color: "#475569", fontWeight: 700, whiteSpace: "nowrap" }}>
-                    FECHA
+                    Fecha
                   </th>
                   <th style={{ width: "160px", textAlign: "right", paddingRight: "16px", color: "#475569", fontWeight: 700, whiteSpace: "nowrap" }}>
-                    ACCIONES
+                    Acciones
                   </th>
                 </tr>
               </thead>
@@ -977,13 +977,13 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                             transition: "background-color 0.15s ease",
                           }}
                         >
-                          {/* Columna 1: Código + Tipo + Botón Cortina */}
-                          <td style={{ padding: "12px 14px", whiteSpace: "nowrap" }}>
-                            <div className="d-flex align-items-center gap-1">
+                          {/* Columna 1: Código / Tipo / Título + Botón Cortina */}
+                          <td style={{ padding: "12px 14px" }}>
+                            <div className="d-flex align-items-start gap-2">
                               {/* Botón tipo cortina (desplegable) */}
                               <button
                                 type="button"
-                                className={`btn btn-sm p-1 border-0 d-inline-flex align-items-center justify-content-center rounded ${
+                                className={`btn btn-sm p-1 border-0 d-inline-flex align-items-center justify-content-center rounded flex-shrink-0 mt-1 ${
                                   isExpanded ? "bg-primary text-white" : "text-muted hover-bg-light"
                                 }`}
                                 onClick={() => toggleTicketExpand(ticket.id)}
@@ -993,40 +993,54 @@ export default function TicketeraManager({ activeSection, onNavigate, currentAdm
                                 {isExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
                               </button>
 
-                              {/* Badge de código */}
-                              <span
-                                className="badge font-monospace px-2 py-1"
-                                title={`Ver solicitud: ${ticket.titulo}`}
-                                style={{
-                                  backgroundColor: isBug ? "#fee2e2" : "#f1f5f9",
-                                  color: isBug ? "#b91c1c" : "#334155",
-                                  border: `1px solid ${isBug ? "#fca5a5" : "#cbd5e1"}`,
-                                  fontSize: "0.82rem",
-                                  cursor: "pointer",
-                                }}
-                                onClick={() => handleVerDetalle(ticket)}
-                              >
-                                {ticket.codigo}
-                              </span>
+                              <div style={{ minWidth: 0, maxWidth: "250px" }}>
+                                <div className="d-flex align-items-center gap-1 flex-wrap">
+                                  {/* Badge de código */}
+                                  <span
+                                    className="badge font-monospace px-2 py-1"
+                                    title={`Ver solicitud: ${ticket.titulo}`}
+                                    style={{
+                                      backgroundColor: isBug ? "#fee2e2" : "#f1f5f9",
+                                      color: isBug ? "#b91c1c" : "#334155",
+                                      border: `1px solid ${isBug ? "#fca5a5" : "#cbd5e1"}`,
+                                      fontSize: "0.82rem",
+                                      cursor: "pointer",
+                                    }}
+                                    onClick={() => handleVerDetalle(ticket)}
+                                  >
+                                    {ticket.codigo}
+                                  </span>
 
-                              {/* Badge de Tipo */}
-                              {isBug ? (
-                                <span
-                                  className="badge bg-danger text-white py-1 px-1 ms-1 d-inline-flex align-items-center gap-1"
-                                  style={{ fontSize: "0.68rem" }}
-                                  title="Error del sistema urgente"
+                                  {/* Badge de Tipo */}
+                                  {isBug ? (
+                                    <span
+                                      className="badge bg-danger text-white py-1 px-1 ms-1 d-inline-flex align-items-center gap-1"
+                                      style={{ fontSize: "0.68rem" }}
+                                      title="Error del sistema urgente"
+                                    >
+                                      <Bug size={10} /> BUG
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className="badge bg-primary text-white py-1 px-1 ms-1 d-inline-flex align-items-center gap-1"
+                                      style={{ fontSize: "0.68rem" }}
+                                      title="Mejora del sistema"
+                                    >
+                                      <Sparkles size={10} /> MEJORA
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* Título abajo de código y tipo, como texto abajo estilo correo y días */}
+                                <small
+                                  className="text-muted d-block text-truncate mt-1"
+                                  style={{ fontSize: "0.74rem", cursor: "pointer" }}
+                                  title={ticket.titulo}
+                                  onClick={() => handleVerDetalle(ticket)}
                                 >
-                                  <Bug size={10} /> BUG
-                                </span>
-                              ) : (
-                                <span
-                                  className="badge bg-primary text-white py-1 px-1 ms-1 d-inline-flex align-items-center gap-1"
-                                  style={{ fontSize: "0.68rem" }}
-                                  title="Mejora del sistema"
-                                >
-                                  <Sparkles size={10} /> MEJORA
-                                </span>
-                              )}
+                                  {ticket.titulo}
+                                </small>
+                              </div>
                             </div>
                           </td>
 
