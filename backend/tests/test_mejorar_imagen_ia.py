@@ -1,4 +1,4 @@
-"""Pruebas unitarias para el servicio y endpoint de mejora de imágenes con IA (Gemini / Pillow)."""
+"""Pruebas unitarias para el servicio y endpoint de mejora de imágenes con IA Gemini y Pillow."""
 
 import sys
 from pathlib import Path
@@ -54,19 +54,15 @@ def test_clean_base64_string_empty_raises_error():
 
 def test_ensure_white_background_and_rgb_with_alpha():
     """Valida que una imagen con canal alfa sea compuesta sobre fondo blanco puro #FFFFFF."""
-    # Crear imagen RGBA con un círculo y fondo transparente
     rgba_img = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
-    # Esquina superior izquierda transparente -> Debe quedar (255, 255, 255)
     rgb_result = ensure_white_background_and_rgb(rgba_img)
 
     assert rgb_result.mode == "RGB"
-    # El pixel transparente debe ser blanco puro
     assert rgb_result.getpixel((0, 0)) == (255, 255, 255)
 
 
 def test_compress_to_jpg_strict_guarantees_under_100_kb():
     """Garantiza que la compresión adaptativa estricta NUNCA supere los 102.400 bytes (100 KB)."""
-    # Crear imagen grande con textura
     large_img = Image.new("RGB", (1200, 1200), (240, 240, 240))
     for x in range(200, 1000, 30):
         for y in range(200, 1000, 30):
@@ -77,30 +73,39 @@ def test_compress_to_jpg_strict_guarantees_under_100_kb():
     assert len(compressed_bytes) <= 102_400, f"Excedió 100 KB: {len(compressed_bytes)} bytes"
     assert w > 0 and h > 0
 
-    # Verificar que el resultado sea un JPEG válido
     verify_img = Image.open(io.BytesIO(compressed_bytes))
     assert verify_img.format == "JPEG"
 
 
-def test_process_product_image_ai_fallback_on_quota():
-    """Valida que cuando Gemini falle o la cuota esté agotada, se use el fallback de estudio fotográfico."""
+def test_process_product_image_ai_raises_without_api_key():
+    """Valida que si no hay API key configurada, NO devuelva imagen simulada, sino un error explícito."""
+    raw_b64 = make_test_image_base64(300, 300)
+
+    with patch("app.services.image_optimizer_ia.get_gemini_api_key", return_value=None):
+        try:
+            process_product_image_ai(raw_b64)
+            raise AssertionError("Debió lanzar RuntimeError por falta de API key")
+        except RuntimeError as exc:
+            assert "GEMINI_API_KEY" in str(exc)
+
+
+def test_process_product_image_ai_raises_on_gemini_error():
+    """Valida que cuando Gemini falle (por ejemplo cuota 429), NO haya fallback silencioso a Pillow."""
     raw_b64 = make_test_image_base64(400, 400)
 
-    with patch("app.services.image_optimizer_ia.call_gemini_image_edit") as mock_gemini:
+    with patch("app.services.image_optimizer_ia.get_gemini_api_key", return_value="fake-api-key"), \
+         patch("app.services.image_optimizer_ia.call_gemini_image_edit") as mock_gemini:
         mock_gemini.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED Quota exceeded")
 
-        result = process_product_image_ai(raw_b64)
-
-        assert result["metodo"] == "estudio_pillow"
-        assert result["peso_kb"] <= 100.0
-        assert result["ancho"] > 0
-        assert result["alto"] > 0
-        assert "imagen_base64" in result
-        assert len(result["imagen_base64"]) > 0
+        try:
+            process_product_image_ai(raw_b64)
+            raise AssertionError("Debió propagar el error de Gemini en lugar de hacer fallback silencioso")
+        except RuntimeError as exc:
+            assert "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc)
 
 
 def test_process_product_image_ai_gemini_success():
-    """Valida que cuando Gemini responda exitosamente, se retorne con método gemini."""
+    """Valida que cuando Gemini responda exitosamente, se retorne con método gemini y <= 100 KB."""
     raw_b64 = make_test_image_base64(300, 300)
     ai_simulated_img = Image.new("RGB", (400, 400), (255, 255, 255))
     ai_buf = io.BytesIO()
@@ -115,16 +120,17 @@ def test_process_product_image_ai_gemini_success():
         assert result["metodo"] == "gemini"
         assert result["peso_kb"] <= 100.0
         assert "IA Gemini" in result["mensaje"]
+        assert result["ancho"] > 0
+        assert result["alto"] > 0
 
 
-def test_endpoint_mejorar_imagen():
-    """Valida el endpoint POST /api/productos/mejorar-imagen usando TestClient de FastAPI."""
+def test_endpoint_mejorar_imagen_success():
+    """Valida el endpoint POST /api/productos/mejorar-imagen cuando Gemini responde con éxito."""
     from fastapi import FastAPI
 
     app = FastAPI()
     app.include_router(router)
 
-    # Mock del usuario admin para autenticación
     mock_admin = Usuario(
         nombre="Admin Test",
         correo="admin@tridente.cl",
@@ -136,52 +142,80 @@ def test_endpoint_mejorar_imagen():
     client = TestClient(app)
 
     raw_b64 = make_test_image_base64(200, 200)
-    response = client.post(
-        "/api/productos/mejorar-imagen",
-        json={"imagen_base64": raw_b64, "categoria_nombre": "CONFITES"},
-    )
+    ai_simulated_img = Image.new("RGB", (400, 400), (255, 255, 255))
+    ai_buf = io.BytesIO()
+    ai_simulated_img.save(ai_buf, format="JPEG")
+    ai_bytes = ai_buf.getvalue()
 
-    assert response.status_code == 200, response.text
-    data = response.json()
-    assert "imagen_base64" in data
-    assert data["peso_kb"] <= 100.0
-    assert data["formato"] == "JPEG"
-    assert data["ancho"] > 0
-    assert data["alto"] > 0
+    with patch("app.services.image_optimizer_ia.get_gemini_api_key", return_value="fake-api-key"), \
+         patch("app.services.image_optimizer_ia.call_gemini_image_edit", return_value=ai_bytes):
+
+        response = client.post(
+            "/api/productos/mejorar-imagen",
+            json={"imagen_base64": raw_b64, "categoria_nombre": "CONFITES"},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert "imagen_base64" in data
+        assert data["peso_kb"] <= 100.0
+        assert data["formato"] == "JPEG"
+        assert data["metodo"] == "gemini"
+        assert data["ancho"] > 0
+        assert data["alto"] > 0
+
+
+def test_endpoint_mejorar_imagen_error_propagates_502():
+    """Valida que cuando Gemini falle con 429 cuota, el endpoint responda HTTP 502 con el detalle real."""
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(router)
+
+    mock_admin = Usuario(
+        nombre="Admin Test",
+        correo="admin@tridente.cl",
+        activo=True,
+        rol=Rol(nombre="ADMINISTRADOR"),
+    )
+    app.dependency_overrides[get_current_admin] = lambda: mock_admin
+
+    client = TestClient(app)
+
+    raw_b64 = make_test_image_base64(200, 200)
+
+    with patch("app.services.image_optimizer_ia.get_gemini_api_key", return_value="fake-api-key"), \
+         patch("app.services.image_optimizer_ia.call_gemini_image_edit") as mock_gemini:
+        mock_gemini.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED Quota exceeded on free tier")
+
+        response = client.post(
+            "/api/productos/mejorar-imagen",
+            json={"imagen_base64": raw_b64, "categoria_nombre": "CONFITES"},
+        )
+
+        assert response.status_code == 502, f"Se esperaba 502 pero se obtuvo: {response.status_code}"
+        detail = response.json().get("detail", "")
+        assert "429" in detail or "RESOURCE_EXHAUSTED" in detail
 
 
 if __name__ == "__main__":
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-    print("Running test_clean_base64_string_with_and_without_prefix...")
+    print("Ejecutando pruebas unitarias de test_mejorar_imagen_ia...")
     test_clean_base64_string_with_and_without_prefix()
-    print("PASS")
-
-    print("Running test_clean_base64_string_empty_raises_error...")
+    print("PASS: test_clean_base64_string_with_and_without_prefix")
     test_clean_base64_string_empty_raises_error()
-    print("PASS")
-
-    print("Running test_ensure_white_background_and_rgb_with_alpha...")
+    print("PASS: test_clean_base64_string_empty_raises_error")
     test_ensure_white_background_and_rgb_with_alpha()
-    print("PASS")
-
-    print("Running test_compress_to_jpg_strict_guarantees_under_100_kb...")
+    print("PASS: test_ensure_white_background_and_rgb_with_alpha")
     test_compress_to_jpg_strict_guarantees_under_100_kb()
-    print("PASS")
-
-    print("Running test_process_product_image_ai_fallback_on_quota...")
-    test_process_product_image_ai_fallback_on_quota()
-    print("PASS")
-
-    print("Running test_process_product_image_ai_gemini_success...")
+    print("PASS: test_compress_to_jpg_strict_guarantees_under_100_kb")
+    test_process_product_image_ai_raises_without_api_key()
+    print("PASS: test_process_product_image_ai_raises_without_api_key")
+    test_process_product_image_ai_raises_on_gemini_error()
+    print("PASS: test_process_product_image_ai_raises_on_gemini_error")
     test_process_product_image_ai_gemini_success()
-    print("PASS")
-
-    print("Running test_endpoint_mejorar_imagen...")
-    test_endpoint_mejorar_imagen()
-    print("PASS")
-
-    print(">>> ALL IMAGE OPTIMIZER TESTS PASSED SUCCESSFULLY! <<<")
-
+    print("PASS: test_process_product_image_ai_gemini_success")
+    test_endpoint_mejorar_imagen_success()
+    print("PASS: test_endpoint_mejorar_imagen_success")
+    test_endpoint_mejorar_imagen_error_propagates_502()
+    print("PASS: test_endpoint_mejorar_imagen_error_propagates_502")
+    print("¡TODAS LAS PRUEBAS PASARON EXITOSAMENTE!")
