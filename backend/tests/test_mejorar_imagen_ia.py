@@ -79,20 +79,20 @@ def test_compress_to_jpg_strict_guarantees_under_100_kb():
 
 
 def test_process_product_image_ai_studio_fallback_without_api_key():
-    """Valida que si no hay API key configurada, use estudio fotográfico local de forma segura."""
+    """Valida que si no hay API key configurada, use IA local rembg de forma segura."""
     raw_b64 = make_test_image_base64(300, 300)
 
     with patch("app.services.image_optimizer_ia.get_gemini_api_key", return_value=None):
         result = process_product_image_ai(raw_b64)
-        assert result["metodo"] == "estudio_fotografico_local"
+        assert result["metodo"] == "ia_local_rembg"
         assert result["peso_kb"] <= 100.0
-        assert "estudio fotográfico" in result["mensaje"]
+        assert "IA local" in result["mensaje"]
         assert result["ancho"] > 0
         assert result["alto"] > 0
 
 
 def test_process_product_image_ai_studio_fallback_on_gemini_error():
-    """Valida que cuando Gemini falle (por ejemplo cuota 429), use estudio fotográfico local de alta definición."""
+    """Valida que cuando Gemini falle (por ejemplo cuota 429), use IA local rembg."""
     raw_b64 = make_test_image_base64(400, 400)
 
     with patch("app.services.image_optimizer_ia.get_gemini_api_key", return_value="fake-api-key"), \
@@ -100,9 +100,9 @@ def test_process_product_image_ai_studio_fallback_on_gemini_error():
         mock_gemini.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED Quota exceeded")
 
         result = process_product_image_ai(raw_b64)
-        assert result["metodo"] == "estudio_fotografico_local"
+        assert result["metodo"] == "ia_local_rembg"
         assert result["peso_kb"] <= 100.0
-        assert "estudio fotográfico" in result["mensaje"]
+        assert "IA local" in result["mensaje"]
 
 
 def test_process_product_image_ai_gemini_success():
@@ -118,7 +118,7 @@ def test_process_product_image_ai_gemini_success():
 
         result = process_product_image_ai(raw_b64)
 
-        assert result["metodo"] == "gemini (gemini-2.5-flash-image)"
+        assert result["metodo"] == "gemini-2.5-flash-image"
         assert result["peso_kb"] <= 100.0
         assert "gemini-2.5-flash-image" in result["mensaje"]
         assert result["ancho"] > 0
@@ -161,14 +161,14 @@ def test_endpoint_mejorar_imagen_success():
         assert "imagen_base64" in data
         assert data["peso_kb"] <= 100.0
         assert data["formato"] == "JPEG"
-        assert data["metodo"] == "gemini (gemini-2.5-flash-image)"
+        assert data["metodo"] == "gemini-2.5-flash-image"
         assert "gemini-2.5-flash-image" in data["mensaje"]
         assert data["ancho"] > 0
         assert data["alto"] > 0
 
 
 def test_endpoint_mejorar_imagen_fallback_to_studio_on_gemini_error():
-    """Valida que cuando Gemini falle con 429 cuota, el endpoint responda 200 con estudio_fotografico_local."""
+    """Valida que cuando Gemini falle con 429 cuota, el endpoint responda 200 con ia_local_rembg."""
     from fastapi import FastAPI
 
     app = FastAPI()
@@ -197,9 +197,9 @@ def test_endpoint_mejorar_imagen_fallback_to_studio_on_gemini_error():
 
         assert response.status_code == 200, response.text
         data = response.json()
-        assert data["metodo"] == "estudio_fotografico_local"
+        assert data["metodo"] == "ia_local_rembg"
         assert data["peso_kb"] <= 100.0
-        assert "estudio fotográfico" in data["mensaje"]
+        assert "IA local" in data["mensaje"]
 
 
 def test_call_gemini_image_edit_abort_immediately_on_429():
