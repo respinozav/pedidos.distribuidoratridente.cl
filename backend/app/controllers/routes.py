@@ -83,6 +83,8 @@ from app.schemas.dto import (
     TicketUsuarioOutput,
     TicketHistorialOutput,
     TicketOutput,
+    MejorarImagenInput,
+    MejorarImagenOutput,
     AvisoStockOutput,
     CamilaLogCreate,
     CamilaLogOutput,
@@ -170,6 +172,7 @@ from app.services.ordering import OrderService
 from app.services.pricing import customer_product_box_price, customer_product_price
 from app.services.catalog import build_full_catalog_pdf, build_public_catalog_pdf, invalidate_catalog_cache
 from app.services.image_service import optimize_product_image_base64
+from app.services.image_optimizer_ia import process_product_image_ai
 from app.services.stock_notifications import (
     obtener_avisos_pendientes_cliente,
     procesar_avisos_stock_disponible,
@@ -971,6 +974,29 @@ def list_stock_alert_products(
     )
     products = database.scalars(statement).all()
     return list(products)
+
+
+@router.post("/productos/mejorar-imagen", response_model=MejorarImagenOutput, tags=["Productos"])
+def mejorar_imagen_producto(payload: MejorarImagenInput, _: AdminUser) -> MejorarImagenOutput:
+    """Mejora y optimiza una imagen de producto con IA Gemini / estudio profesional.
+
+    Aísla el producto sobre fondo blanco puro (#FFFFFF), restaura nitidez y fidelidad,
+    y comprime estrictamente en formato JPEG <= 100 KB.
+    """
+    try:
+        resultado = process_product_image_ai(
+            raw_base64=payload.imagen_base64,
+            category_name=payload.categoria_nombre,
+        )
+        return MejorarImagenOutput(**resultado)
+    except ValueError as val_err:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(val_err))
+    except Exception as exc:
+        logger.exception("Error inesperado en mejorar_imagen_producto: %s", exc)
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"No fue posible procesar la imagen: {exc}",
+        )
 
 
 @router.post("/productos", response_model=ProductOutput, status_code=status.HTTP_201_CREATED, tags=["Productos"])

@@ -863,6 +863,22 @@ class TicketOutput(ORMModel):
     historial: list[TicketHistorialOutput] = []
 
 
+class MejorarImagenInput(BaseModel):
+    imagen_base64: str = Field(min_length=10, max_length=15_000_000)
+    categoria_nombre: str | None = None
+
+
+class MejorarImagenOutput(BaseModel):
+    imagen_base64: str
+    peso_kb: float
+    ancho: int
+    alto: int
+    formato: str = "JPEG"
+    metodo: str
+    mensaje: str | None = None
+
+
+
 
 
 
