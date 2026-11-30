@@ -166,20 +166,18 @@ def clean_background_to_white(img: Image.Image, protect_whites: bool = False) ->
         cleaned_arr[is_near_white] = [255, 255, 255]
         return Image.fromarray(cleaned_arr)
     else:
-        # Fallback puro Pillow con autocontrast
-        return ImageOps.autocontrast(rgb, cutoff=2)
+        # Modo RGB estándar sin distorsión de histograma
+        return rgb
 
 
 def enhance_sharpness_and_clarity(img: Image.Image) -> Image.Image:
     """
-    Aplica realce profesional de nitidez de alta definición sin crear halos ni ruido:
-    - Radio fino (1.0) para definir tipografías de empaques con máxima legibilidad.
-    - Threshold=3 para proteger gradientes y superficies lisas de motas o grano.
+    Aplica realce profesional y sutil de nitidez comercial:
+    - Preserva el 100% de los colores y tonalidades originales del empaque.
+    - Cero halos negros ni efecto cartoon en bordes y tipografías.
+    - Mantiene superficies y textos limpios y nítidos.
     """
-    sharp = img.filter(ImageFilter.UnsharpMask(radius=1.0, percent=150, threshold=3))
-    sharp = ImageEnhance.Sharpness(sharp).enhance(1.20)
-    sharp = ImageEnhance.Color(sharp).enhance(1.08)
-    return sharp
+    return ImageEnhance.Sharpness(img).enhance(1.08)
 
 
 def stylize_cartoon_product_image(img: Image.Image) -> Image.Image:
@@ -226,7 +224,7 @@ def stylize_cartoon_product_image(img: Image.Image) -> Image.Image:
 
 def clean_and_square_image(
     img: Image.Image,
-    target_max_dim: int = 800,
+    target_max_dim: int = 1000,
     padding_pct: float = 0.02,
     category_name: Optional[str] = None,
     cartoon_mode: bool = False

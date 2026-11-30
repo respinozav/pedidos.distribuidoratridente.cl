@@ -19,6 +19,7 @@ import tests.test_cotizador as tcot
 import tests.test_agente_ia_rotator as tia
 import tests.test_asistente_pedido as taped
 import tests.test_role_isolation as tri
+import tests.test_mejorar_imagen_ia as timg
 
 
 class MonkeyPatch:
@@ -134,7 +135,14 @@ def main():
     tri.test_require_super_admin_rejects_non_admin()
     tri.test_require_not_vendedor_rejects_vendedor()
     tri.test_get_current_customer_rejects_admin_token()
-    print(">>> ALL 53 UNIT TESTS PASSED SUCCESSFULLY! <<<")
+    timg.test_clean_base64_string_with_and_without_prefix()
+    timg.test_clean_base64_string_empty_raises_error()
+    timg.test_ensure_white_background_and_rgb_with_alpha()
+    timg.test_compress_to_jpg_strict_guarantees_under_100_kb()
+    timg.test_process_product_image_ai_fallback_on_quota()
+    timg.test_process_product_image_ai_gemini_success()
+    timg.test_endpoint_mejorar_imagen()
+    print(">>> ALL 60 UNIT TESTS PASSED SUCCESSFULLY! <<<")
 
 
 if __name__ == "__main__":

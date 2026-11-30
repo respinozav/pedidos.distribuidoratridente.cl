@@ -400,6 +400,7 @@ if [ -d "$FRONTEND_DIR" ]; then
     # BUILD
     ########################################
 
+    rm -rf dist || true
     npm run build
 
     ########################################
@@ -465,6 +466,7 @@ if [ "$FRONTEND_FOUND" = false ] && [ "$IS_ROOT_REACT" = true ]; then
     # BUILD
     ########################################
 
+    rm -rf dist || true
     npm run build
 
     ########################################

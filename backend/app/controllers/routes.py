@@ -83,6 +83,8 @@ from app.schemas.dto import (
     TicketUsuarioOutput,
     TicketHistorialOutput,
     TicketOutput,
+    MejorarImagenInput,
+    MejorarImagenOutput,
     AvisoStockOutput,
     CamilaLogCreate,
     CamilaLogOutput,
@@ -172,6 +174,7 @@ from app.services.ordering import OrderService
 from app.services.pricing import customer_product_box_price, customer_product_price
 from app.services.catalog import build_full_catalog_pdf, build_public_catalog_pdf, invalidate_catalog_cache
 from app.services.image_service import optimize_product_image_base64
+from app.services.image_optimizer_ia import process_product_image_ai
 from app.services.stock_notifications import (
     obtener_avisos_pendientes_cliente,
     procesar_avisos_stock_disponible,
@@ -973,6 +976,42 @@ def list_stock_alert_products(
     )
     products = database.scalars(statement).all()
     return list(products)
+
+
+@router.post("/productos/mejorar-imagen", response_model=MejorarImagenOutput, tags=["Productos"])
+def mejorar_imagen_producto(payload: MejorarImagenInput, _: AdminUser) -> MejorarImagenOutput:
+    """Mejora y optimiza una imagen de producto con IA Gemini.
+
+    Aísla el producto sobre fondo blanco puro (#FFFFFF), restaura nitidez y fidelidad,
+    y comprime estrictamente en formato JPEG <= 100 KB.
+    """
+    try:
+        resultado = process_product_image_ai(
+            raw_base64=payload.imagen_base64,
+            category_name=payload.categoria_nombre,
+        )
+        return MejorarImagenOutput(**resultado)
+    except ValueError as val_err:
+        logger.warning("[IA-OPTIMIZER] Error de validación: %s", val_err)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(val_err))
+    except Exception as exc:
+        err_msg = str(exc)
+        logger.error("[IA-OPTIMIZER] Error en endpoint mejorar_imagen_producto: %s", exc)
+        if "GEMINI_API_KEY" in err_msg or "google-genai" in err_msg:
+            raise HTTPException(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                f"Configuración de IA en el servidor: {err_msg}",
+            )
+        elif "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "quota" in err_msg.lower():
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                f"Cuota de Gemini excedida (429 RESOURCE_EXHAUSTED). La clave de API no tiene cuota disponible para generación de imágenes en este momento. Detalle: {err_msg}",
+            )
+        else:
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                f"Error al procesar la imagen con IA Gemini: {err_msg}",
+            )
 
 
 @router.patch("/admin/productos/{product_id}/stock", response_model=ProductOutput, tags=["Productos"])
