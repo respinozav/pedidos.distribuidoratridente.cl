@@ -222,13 +222,15 @@ def setup_qa_system():
     frontend_dir = Path(QA_DIR) / "frontend"
     if (frontend_dir / "package.json").exists():
         print("Compilando frontend React para generar index.html...")
+        dist_dir = frontend_dir / "dist"
+        if dist_dir.exists():
+            shutil.rmtree(dist_dir, ignore_errors=True)
         subprocess.run(["npm", "install"], cwd=str(frontend_dir), check=False)
         res_build = subprocess.run(["npm", "run", "build"], cwd=str(frontend_dir), capture_output=True, text=True)
         if res_build.stdout:
             print(res_build.stdout.strip()[-300:])
         if res_build.stderr:
             print(res_build.stderr.strip()[-300:])
-        dist_dir = frontend_dir / "dist"
         if dist_dir.exists() and (dist_dir / "index.html").exists():
             for item in dist_dir.glob("*"):
                 dest = Path(QA_HTML_DIR) / item.name
@@ -239,6 +241,10 @@ def setup_qa_system():
             print("✓ Frontend compilado y copiado a HTML root:", QA_HTML_DIR)
         else:
             print("Aviso: dist/index.html no encontrado tras build.")
+
+        # Asegurar permisos del directorio frontend para que deploy.sh posterior no tenga conflictos de permisos
+        deploy_user = os.getenv("SUDO_USER", "ubuntu")
+        subprocess.run(["chown", "-R", f"{deploy_user}:{deploy_user}", str(frontend_dir)], check=False)
 
     # Asegurar permisos www-data y 755
     subprocess.run(["chown", "-R", "www-data:www-data", QA_HTML_DIR], check=False)
