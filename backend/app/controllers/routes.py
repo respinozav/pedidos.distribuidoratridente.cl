@@ -126,6 +126,8 @@ from app.schemas.dto import (
     ProductInput,
     ProductOutput,
     ProductPage,
+    ProductStockUpdateItem,
+    ProductStockBatchInput,
     PublicidadInput,
     PublicidadOutput,
     PublicidadProductoOutput,
@@ -999,32 +1001,182 @@ def mejorar_imagen_producto(payload: MejorarImagenInput, _: AdminUser) -> Mejora
         )
 
 
+@router.patch("/admin/productos/{product_id}/stock", response_model=ProductOutput, tags=["Productos"])
+def update_single_product_stock(
+    product_id: UUID,
+    payload: ProductStockUpdateItem,
+    database: DatabaseSession,
+    _: AdminUser,
+) -> Producto:
+    """Actualiza el stock de un producto individual (reemplaza o suma stock)."""
+    product = database.scalar(
+        select(Producto)
+        .options(selectinload(Producto.categoria))
+        .where(Producto.id == product_id, Producto.eliminado_at.is_(None))
+    )
+    if not product:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Producto no encontrado")
+
+    if payload.tipo_ajuste == "AGREGAR":
+        product.cantidad = max(0, product.cantidad + payload.cantidad)
+    else:
+        product.cantidad = max(0, payload.cantidad)
+
+    database.commit()
+    database.refresh(product, ["categoria"])
+    invalidate_catalog_cache()
+
+    if product.cantidad > 1 and product.activo and not product.eliminado_at:
+        try:
+            procesar_avisos_stock_disponible(database, producto_id=product.id)
+        except Exception as e_stock:
+            logger.warning("Error al procesar avisos de stock en update_single_product_stock: %s", e_stock)
+
+    return product
+
+
+@router.patch("/admin/productos/stock-lote", response_model=list[ProductOutput], tags=["Productos"])
+def update_batch_product_stock(
+    payload: ProductStockBatchInput,
+    database: DatabaseSession,
+    _: AdminUser,
+) -> list[Producto]:
+    """Actualiza el stock de múltiples productos en lote (reemplazo o adición de stock)."""
+    if not payload.cambios:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No se enviaron productos para actualizar stock")
+
+    product_ids = [item.producto_id for item in payload.cambios]
+    products = database.scalars(
+        select(Producto)
+        .options(selectinload(Producto.categoria))
+        .where(Producto.id.in_(product_ids), Producto.eliminado_at.is_(None))
+    ).all()
+
+    product_map = {p.id: p for p in products}
+    updated_products = []
+
+    for item in payload.cambios:
+        product = product_map.get(item.producto_id)
+        if not product:
+            continue
+
+        if item.tipo_ajuste == "AGREGAR":
+            product.cantidad = max(0, product.cantidad + item.cantidad)
+        else:
+            product.cantidad = max(0, item.cantidad)
+
+        updated_products.append(product)
+
+    database.commit()
+    invalidate_catalog_cache()
+
+    for p in updated_products:
+        database.refresh(p, ["categoria"])
+        if p.cantidad > 1 and p.activo and not p.eliminado_at:
+            try:
+                procesar_avisos_stock_disponible(database, producto_id=p.id)
+            except Exception as e_stock:
+                logger.warning("Error al procesar avisos de stock para %s: %s", p.codigo, e_stock)
+
+    return updated_products
+
+
+def get_next_product_code(database: DatabaseSession, defontana_service: DefontanaService | None = None) -> str:
+    """
+    Obtiene el siguiente código correlativo numérico disponible para un producto.
+    Calcula el correlativo a partir del máximo código numérico existente en la BD local,
+    y si Defontana está configurado, valida de forma proactiva contra el ERP que el código esté libre.
+    """
+    codes = database.scalars(select(Producto.codigo)).all()
+
+    max_num = 0
+    numeric_codes: set[int] = set()
+    for c in codes:
+        if c and str(c).strip().isdigit():
+            num = int(str(c).strip())
+            numeric_codes.add(num)
+            # Solo considerar correlativos secuenciales del catalogo (< 1.000.000)
+            # para evitar que códigos de barra (EAN/GTIN/DUN de 8+ dígitos) distorsionen la secuencia.
+            if num < 1_000_000 and num > max_num:
+                max_num = num
+
+    candidate_num = max_num + 1 if max_num > 0 else 1
+    max_attempts = 1000
+    attempts = 0
+
+    while attempts < max_attempts:
+        candidate_str = str(candidate_num)
+        # 1. Verificar si existe localmente (por número o string exacto)
+        if candidate_num in numeric_codes or database.scalar(
+            select(Producto.id).where(func.lower(Producto.codigo) == candidate_str.lower())
+        ):
+            candidate_num += 1
+            attempts += 1
+            continue
+
+        # 2. Si Defontana está configurado, verificar si ya existe en el ERP
+        if defontana_service and defontana_service.is_configured():
+            try:
+                existing_remote = defontana_service.resolve_product(candidate_str)
+                if existing_remote:
+                    # El código ya está ocupado en Defontana, probar el siguiente correlativo
+                    candidate_num += 1
+                    attempts += 1
+                    continue
+            except Exception as e:
+                logger.warning("Error al consultar existencia de código %s en Defontana: %s", candidate_str, e)
+
+        # Código libre tanto localmente como en Defontana
+        return candidate_str
+
+    return str(candidate_num)
+
+
 @router.post("/productos", response_model=ProductOutput, status_code=status.HTTP_201_CREATED, tags=["Productos"])
 def create_product(payload: ProductInput, database: DatabaseSession, _: AdminUser) -> Producto:
-    duplicate = database.scalar(select(Producto.id).where(func.lower(Producto.codigo) == payload.codigo.lower()))
-    if duplicate:
-        raise HTTPException(status.HTTP_409_CONFLICT, "El código de producto ya existe")
-
     category = database.scalar(select(Categoria).where(Categoria.id == payload.categoria_id))
-    category_name = category.nombre if category else None
+    if not category:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Categoría no encontrada")
+    category_name = category.nombre
 
-    # Sincronizar producto con Defontana si está configurado
     defontana_service = DefontanaService()
+
+    # Si se envió un código explícito (ej. importación o manual)
+    if payload.codigo and payload.codigo.strip():
+        assigned_code = payload.codigo.strip().upper()
+        duplicate = database.scalar(select(Producto.id).where(func.lower(Producto.codigo) == assigned_code.lower()))
+        if duplicate:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"El código '{assigned_code}' ya existe en el sistema local")
+    else:
+        # Autogeneración de código correlativo para gobernanza de Defontana
+        assigned_code = get_next_product_code(database, defontana_service)
+
+    # Defontana gobierna la asignación y aceptación del producto
     if defontana_service.is_configured():
-        ok, err = defontana_service.sync_product(
-            code=payload.codigo,
+        ok, df_code, err = defontana_service.create_product(
             name=payload.nombre,
             price=payload.precio,
             category_name=category_name,
+            code=assigned_code,
         )
         if not ok:
-            logger.error("Defontana rechazó la creación del producto %s: %s", payload.codigo, err)
+            logger.error("Defontana rechazó la creación del producto '%s' (código %s): %s", payload.nombre, assigned_code, err)
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 f"Defontana no aceptó la creación del producto: {err}",
             )
+        if df_code:
+            assigned_code = df_code
+
+    # Validar que el código asignado no colisione localmente antes de persistir
+    duplicate_assigned = database.scalar(
+        select(Producto.id).where(func.lower(Producto.codigo) == assigned_code.lower())
+    )
+    if duplicate_assigned:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"El código '{assigned_code}' ya existe en el sistema local")
 
     product_data = payload.model_dump()
+    product_data["codigo"] = assigned_code
     if product_data.get("imagen_url"):
         product_data["imagen_url"] = optimize_product_image_base64(
             product_data["imagen_url"], category_name=category_name
@@ -1046,9 +1198,9 @@ def update_product(product_id: UUID, payload: ProductInput, database: DatabaseSe
     entity = Repository(Producto, database).get(product_id)
     if not entity or entity.eliminado_at:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Producto no encontrado")
-    duplicate = database.scalar(select(Producto.id).where(func.lower(Producto.codigo) == payload.codigo.lower(), Producto.id != product_id))
-    if duplicate:
-        raise HTTPException(status.HTTP_409_CONFLICT, "El código de producto ya existe")
+
+    # El código es gobernado por Defontana y no debe ser modificado tras la creación
+    product_code = entity.codigo
 
     category = database.scalar(select(Categoria).where(Categoria.id == payload.categoria_id))
     category_name = category.nombre if category else None
@@ -1057,13 +1209,13 @@ def update_product(product_id: UUID, payload: ProductInput, database: DatabaseSe
     defontana_service = DefontanaService()
     if defontana_service.is_configured():
         ok, err = defontana_service.sync_product(
-            code=payload.codigo,
+            code=product_code,
             name=payload.nombre,
             price=payload.precio,
             category_name=category_name,
         )
         if not ok:
-            logger.error("Defontana rechazó la modificación del producto %s: %s", payload.codigo, err)
+            logger.error("Defontana rechazó la modificación del producto %s: %s", product_code, err)
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 f"Defontana no aceptó la modificación del producto: {err}",
