@@ -266,8 +266,11 @@ def setup_qa_system():
     else:
         print("✓ Servicio Nginx reiniciado y activo.")
 
-    # 13. Estandarización de imágenes en QA (PostgREST local)
-    run_estandarizar_imagenes_qa()
+    # 13. Estandarización de imágenes en QA (PostgREST local) - solo si se solicita explícitamente
+    if os.getenv("RUN_STANDARDIZE_IMAGES") == "true":
+        run_estandarizar_imagenes_qa()
+    else:
+        print("\n--- Estandarización masiva de imágenes omitida (usar RUN_STANDARDIZE_IMAGES=true para reejecutar) ---")
 
     print("=" * 60)
     print("SERVIDOR QA CONFIGURADO EXITOSAMENTE")
