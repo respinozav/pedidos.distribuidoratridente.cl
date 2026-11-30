@@ -78,31 +78,31 @@ def test_compress_to_jpg_strict_guarantees_under_100_kb():
     assert verify_img.format == "JPEG"
 
 
-def test_process_product_image_ai_raises_without_api_key():
-    """Valida que si no hay API key configurada, NO devuelva imagen simulada, sino un error explícito."""
+def test_process_product_image_ai_studio_fallback_without_api_key():
+    """Valida que si no hay API key configurada, use estudio fotográfico local de forma segura."""
     raw_b64 = make_test_image_base64(300, 300)
 
     with patch("app.services.image_optimizer_ia.get_gemini_api_key", return_value=None):
-        try:
-            process_product_image_ai(raw_b64)
-            raise AssertionError("Debió lanzar RuntimeError por falta de API key")
-        except RuntimeError as exc:
-            assert "GEMINI_API_KEY" in str(exc)
+        result = process_product_image_ai(raw_b64)
+        assert result["metodo"] == "estudio_fotografico_local"
+        assert result["peso_kb"] <= 100.0
+        assert "estudio fotográfico" in result["mensaje"]
+        assert result["ancho"] > 0
+        assert result["alto"] > 0
 
 
-def test_process_product_image_ai_raises_on_gemini_error():
-    """Valida que cuando Gemini falle (por ejemplo cuota 429), NO haya fallback silencioso a Pillow."""
+def test_process_product_image_ai_studio_fallback_on_gemini_error():
+    """Valida que cuando Gemini falle (por ejemplo cuota 429), use estudio fotográfico local de alta definición."""
     raw_b64 = make_test_image_base64(400, 400)
 
     with patch("app.services.image_optimizer_ia.get_gemini_api_key", return_value="fake-api-key"), \
          patch("app.services.image_optimizer_ia.call_gemini_image_edit") as mock_gemini:
         mock_gemini.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED Quota exceeded")
 
-        try:
-            process_product_image_ai(raw_b64)
-            raise AssertionError("Debió propagar el error de Gemini en lugar de hacer fallback silencioso")
-        except RuntimeError as exc:
-            assert "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc)
+        result = process_product_image_ai(raw_b64)
+        assert result["metodo"] == "estudio_fotografico_local"
+        assert result["peso_kb"] <= 100.0
+        assert "estudio fotográfico" in result["mensaje"]
 
 
 def test_process_product_image_ai_gemini_success():
@@ -167,8 +167,8 @@ def test_endpoint_mejorar_imagen_success():
         assert data["alto"] > 0
 
 
-def test_endpoint_mejorar_imagen_error_propagates_502():
-    """Valida que cuando Gemini falle con 429 cuota, el endpoint responda HTTP 502 con el detalle real."""
+def test_endpoint_mejorar_imagen_fallback_to_studio_on_gemini_error():
+    """Valida que cuando Gemini falle con 429 cuota, el endpoint responda 200 con estudio_fotografico_local."""
     from fastapi import FastAPI
 
     app = FastAPI()
@@ -195,9 +195,11 @@ def test_endpoint_mejorar_imagen_error_propagates_502():
             json={"imagen_base64": raw_b64, "categoria_nombre": "CONFITES"},
         )
 
-        assert response.status_code == 502, f"Se esperaba 502 pero se obtuvo: {response.status_code}"
-        detail = response.json().get("detail", "")
-        assert "429" in detail or "RESOURCE_EXHAUSTED" in detail
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["metodo"] == "estudio_fotografico_local"
+        assert data["peso_kb"] <= 100.0
+        assert "estudio fotográfico" in data["mensaje"]
 
 
 def test_call_gemini_image_edit_abort_immediately_on_429():
@@ -262,16 +264,16 @@ if __name__ == "__main__":
     print("PASS: test_ensure_white_background_and_rgb_with_alpha")
     test_compress_to_jpg_strict_guarantees_under_100_kb()
     print("PASS: test_compress_to_jpg_strict_guarantees_under_100_kb")
-    test_process_product_image_ai_raises_without_api_key()
-    print("PASS: test_process_product_image_ai_raises_without_api_key")
-    test_process_product_image_ai_raises_on_gemini_error()
-    print("PASS: test_process_product_image_ai_raises_on_gemini_error")
+    test_process_product_image_ai_studio_fallback_without_api_key()
+    print("PASS: test_process_product_image_ai_studio_fallback_without_api_key")
+    test_process_product_image_ai_studio_fallback_on_gemini_error()
+    print("PASS: test_process_product_image_ai_studio_fallback_on_gemini_error")
     test_process_product_image_ai_gemini_success()
     print("PASS: test_process_product_image_ai_gemini_success")
     test_endpoint_mejorar_imagen_success()
     print("PASS: test_endpoint_mejorar_imagen_success")
-    test_endpoint_mejorar_imagen_error_propagates_502()
-    print("PASS: test_endpoint_mejorar_imagen_error_propagates_502")
+    test_endpoint_mejorar_imagen_fallback_to_studio_on_gemini_error()
+    print("PASS: test_endpoint_mejorar_imagen_fallback_to_studio_on_gemini_error")
     test_call_gemini_image_edit_abort_immediately_on_429()
     print("PASS: test_call_gemini_image_edit_abort_immediately_on_429")
     test_call_gemini_image_edit_tries_next_on_404()
