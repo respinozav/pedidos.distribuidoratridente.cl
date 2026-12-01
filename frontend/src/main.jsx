@@ -5825,6 +5825,12 @@ function App() {
     setView("admin-dashboard");
   };
 
+  const handleClearResetToken = () => {
+    window.history.replaceState({}, document.title, window.location.pathname);
+    setResetToken(null);
+    setView("customer-access");
+  };
+
   const cleanPath = window.location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
   const isPublicCatalogRoute = cleanPath === "/public/catalogo";
   const isPublicPublicidadesRoute =
