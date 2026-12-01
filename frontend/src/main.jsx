@@ -779,8 +779,14 @@ function ProductManager({ categories }) {
 const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [originalImage, setOriginalImage] = useState(null);
+  const [improvedImage, setImprovedImage] = useState(null);
+  const [selectedImageVersion, setSelectedImageVersion] = useState("improved");
+  const [enhancingImage, setEnhancingImage] = useState(false);
+  const [imageEnhanceError, setImageEnhanceError] = useState("");
+  const [lightboxProduct, setLightboxProduct] = useState(null);
 
-  const imageSource = (value) => value ? `data:image/jpeg;base64,${value}` : null;
+  const imageSource = (value) => value ? (value.startsWith("http") || value.startsWith("data:") ? value : `data:image/jpeg;base64,${value}`) : null;
   const categoryName = (id) => categories.find((category) => category.id === id)?.nombre ?? "Sin categoría";
 
   async function loadProducts() {
@@ -852,8 +858,8 @@ const [error, setError] = useState("");
     searchField.className = "product-search";
     const searchInput = document.createElement("input");
     searchInput.className = "form-control";
-    searchInput.placeholder = "Buscar por nombre";
-    searchInput.setAttribute("aria-label", "Buscar producto por nombre");
+    searchInput.placeholder = "Buscar por producto o código";
+    searchInput.setAttribute("aria-label", "Buscar por producto o código");
     searchField.append(searchInput);
     const stockField = document.createElement("div");
     stockField.className = "product-stock-filter";
@@ -939,23 +945,92 @@ const [error, setError] = useState("");
     setProduct(current);
     setForm(current ? { ...current, precio: String(current.precio), cantidad: String(current.cantidad), imagen_url: current.imagen_url ?? "", afecto: current.afecto ?? false, tiene_caja: current.tiene_caja ?? false, cantidad_caja: current.cantidad_caja != null ? String(current.cantidad_caja) : "", precio_caja: current.precio_caja != null ? String(current.precio_caja) : "", notificar_stock: current.notificar_stock ?? false, stock_notificacion: current.stock_notificacion != null ? String(current.stock_notificacion) : "" } : { ...blankProduct, categoria_id: categories.find((category) => category.activo)?.id ?? "" });
     setError("");
+    setImprovedImage(null);
+    setEnhancingImage(false);
+    setImageEnhanceError("");
+    if (current && current.imagen_url) {
+      const estKb = Math.round((current.imagen_url.length * 0.75) / 1024);
+      setOriginalImage({ b64: current.imagen_url, sizeKb: estKb });
+      setSelectedImageVersion("original");
+    } else {
+      setOriginalImage(null);
+      setSelectedImageVersion("improved");
+    }
+  }
+
+  function handleRemoveImage() {
+    setField("imagen_url", "");
+    setOriginalImage(null);
+    setImprovedImage(null);
+    setSelectedImageVersion("improved");
+    setImageEnhanceError("");
+    const fileInput = document.getElementById("product-image-base64");
+    if (fileInput) fileInput.value = "";
+  }
+
+  function selectImageVersion(version) {
+    setSelectedImageVersion(version);
+    if (version === "original" && originalImage) {
+      setField("imagen_url", originalImage.b64);
+    } else if (version === "improved" && improvedImage) {
+      setField("imagen_url", improvedImage.b64);
+    }
+  }
+
+  async function handleEnhanceImage(base64Data, origKb) {
+    if (!base64Data) return;
+    setEnhancingImage(true);
+    setImageEnhanceError("");
+    try {
+      const categoryObj = categories.find((category) => category.id === form.categoria_id);
+      const categoryName = categoryObj ? categoryObj.nombre : null;
+      const { data } = await api.post("/productos/mejorar-imagen", {
+        imagen_base64: base64Data,
+        categoria_nombre: categoryName,
+      });
+      setImprovedImage({
+        b64: data.imagen_base64,
+        sizeKb: data.peso_kb,
+        width: data.ancho,
+        height: data.alto,
+        metodo: data.metodo,
+        mensaje: data.mensaje,
+      });
+      setSelectedImageVersion("improved");
+      setField("imagen_url", data.imagen_base64);
+    } catch (err) {
+      const msg = err.response?.data?.detail || "No fue posible mejorar la imagen con IA.";
+      setImageEnhanceError(msg);
+      setSelectedImageVersion("original");
+      setField("imagen_url", base64Data);
+    } finally {
+      setEnhancingImage(false);
+    }
   }
 
   function attachImage(event) {
     const [file] = event.target.files;
     if (!file) return;
-    if (file.type !== "image/jpeg" || !/\.jpe?g$/i.test(file.name)) {
-      setError("Adjunta solo una imagen JPG.");
+    if (!/\.(jpe?g|png|webp)$/i.test(file.name) && !file.type.match(/^image\/(jpeg|png|webp)$/)) {
+      setError("Adjunta una imagen en formato JPG, PNG o WebP.");
       event.target.value = "";
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
-      setError("La imagen JPG no puede superar 5 MB.");
+      setError("La imagen no puede superar los 5 MB.");
       event.target.value = "";
       return;
     }
+    setError("");
+    const origKb = Math.round(file.size / 1024);
     const reader = new FileReader();
-    reader.onload = () => setField("imagen_url", String(reader.result).split(",")[1]);
+    reader.onload = () => {
+      const rawResult = String(reader.result);
+      const base64Data = rawResult.includes(",") ? rawResult.split(",")[1] : rawResult;
+      setOriginalImage({ b64: base64Data, sizeKb: origKb });
+      setImprovedImage(null);
+      handleEnhanceImage(base64Data, origKb);
+    };
     reader.readAsDataURL(file);
   }
 
@@ -1025,8 +1100,49 @@ const [error, setError] = useState("");
   }
 
   return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">CATALOGO</p><h1>Productos</h1></div><div className="topbar-actions"><span className="topbar-date d-none d-sm-inline">Gestión de Productos</span><button className="btn btn-primary" onClick={() => openProduct()}><Plus size={18} />Nuevo producto</button><StockAlertBell /></div></header><div className="admin-content"><section className="admin-summary"><div><p className="eyebrow">INVENTARIO</p><h2>Controla tus Productos</h2><p>Gestiona precios, disponibilidad y stock para los pedidos de clientes.</p></div><div className="summary-metric"><span>{products.length}</span><small>Productos registrados</small></div></section><section className="content-panel"><div className="panel-heading"><div><h2>Listado de productos</h2><p>Productos activos e inactivos del catálogo.</p></div><span className="panel-count">{products.length} registros</span></div>{error && <div className="alert alert-danger mt-3">{error}</div>}{loading ? <p className="mt-4 text-secondary">Cargando productos...</p> : <div className="product-table mt-4"><div className="product-table-head"><span>Producto</span><span>Categoría</span><span>Precio</span><span>Stock</span><span>Notif. Stock</span><span>IVA</span><span>Estado</span><span>Acciones</span></div>{products.map((item) => <div className="product-row" key={item.id}>        <div className="product-name">
-          <span className="product-thumb">
-            {imageSource(item.imagen_url) ? <img src={imageSource(item.imagen_url)} alt="" /> : <Package size={18} />}
+          <span
+            className={`product-thumb position-relative ${item.imagen_url ? "product-image-clickable" : ""}`}
+            style={{ cursor: item.imagen_url ? "zoom-in" : "default" }}
+            onClick={() => {
+              if (item.imagen_url) {
+                setLightboxProduct({
+                  nombre: item.nombre,
+                  codigo: item.codigo,
+                  imagen_url: item.imagen_url,
+                  categoria: { nombre: categoryName(item.categoria_id) },
+                });
+              }
+            }}
+            role={item.imagen_url ? "button" : undefined}
+            tabIndex={item.imagen_url ? 0 : undefined}
+            onKeyDown={(e) => {
+              if ((e.key === "Enter" || e.key === " ") && item.imagen_url) {
+                e.preventDefault();
+                setLightboxProduct({
+                  nombre: item.nombre,
+                  codigo: item.codigo,
+                  imagen_url: item.imagen_url,
+                  categoria: { nombre: categoryName(item.categoria_id) },
+                });
+              }
+            }}
+            title={item.imagen_url ? "Pincha la lupa o la imagen para ver en grande" : undefined}
+          >
+            {imageSource(item.imagen_url) ? (
+              <>
+                <img src={imageSource(item.imagen_url)} alt={item.nombre} />
+                <span
+                  className="product-image-zoom-hint"
+                  aria-hidden="true"
+                  title="Ampliar imagen"
+                  style={{ width: "18px", height: "18px", bottom: "1px", right: "1px", borderRadius: "3px" }}
+                >
+                  <Search size={11} />
+                </span>
+              </>
+            ) : (
+              <Package size={18} />
+            )}
           </span>
           <div>
             <strong>{item.nombre}</strong>
@@ -1035,7 +1151,7 @@ const [error, setError] = useState("");
               {item.tiene_caja && item.cantidad_caja ? ` · Caja x${item.cantidad_caja}${item.precio_caja ? ` (${money.format(item.precio_caja)})` : ""}` : ""}
             </small>
           </div>
-        </div><span className="product-category">{categoryName(item.categoria_id)}</span><strong>{money.format(item.precio)}</strong><span>{item.cantidad}</span><span>{item.notificar_stock ? <span className="status-active" title={`Notificar stock <= ${item.stock_notificacion}`}>Sí ({item.stock_notificacion})</span> : <span className="status-inactive">No</span>}</span><span className={item.afecto ? "status-active" : "status-inactive"}>{item.afecto ? "Afecto" : "Exento"}</span><span className={item.activo ? "status-active" : "status-inactive"}>{item.activo ? "Activo" : "Inactivo"}</span><button className="icon-button category-edit" onClick={() => openProduct(item)} aria-label={`Editar ${item.nombre}`}><Pencil size={16} /></button></div>)}</div>}</section></div>{(product || form.categoria_id) && <div className="modal-backdrop-custom"><form className="category-modal product-modal" onSubmit={saveProduct}><header><div><p className="eyebrow">CATALOGO</p><h2>{product ? "Editar producto" : "Nuevo producto"}</h2></div><button type="button" className="icon-button" onClick={() => { setProduct(null); setForm(blankProduct); }}><X size={19} /></button></header><div className="modal-body-custom"><div className="product-form-grid"><div className="product-form-wide"><label className="form-label" htmlFor="product-category-base64">Categoría</label><select id="product-category-base64" className="form-select" value={form.categoria_id} onChange={(event) => setField("categoria_id", event.target.value)} required><option value="">Selecciona una categoría</option>{categories.filter((category) => category.activo || category.id === form.categoria_id).map((category) => <option key={category.id} value={category.id}>{category.nombre}</option>)}</select></div><div><label className="form-label" htmlFor="product-code-base64">Código</label><input id="product-code-base64" className="form-control" value={product ? form.codigo : ""} placeholder="Asignado automáticamente por Defontana" readOnly disabled style={{ backgroundColor: "#f1f5f9", cursor: "not-allowed", color: "#64748b" }} /><small className="form-text text-muted">{product ? "El código es gobernado por Defontana ERP." : "Defontana ERP asignará el código oficial automáticamente al guardar."}</small></div><div><label className="form-label" htmlFor="product-stock-base64">Stock</label><input id="product-stock-base64" className="form-control" type="number" step="1" value={form.cantidad} onChange={(event) => setField("cantidad", event.target.value)} required /></div><div className="product-form-wide"><label className="form-label" htmlFor="product-name-base64">Nombre</label><input id="product-name-base64" className="form-control" value={form.nombre} onChange={(event) => setField("nombre", event.target.value.toUpperCase())} required /></div><div><label className="form-label" htmlFor="product-price-base64">Precio base</label><input id="product-price-base64" className="form-control" type="number" min="1" value={form.precio} onChange={(event) => setField("precio", event.target.value)} required /></div><div><label className="form-label" htmlFor="product-image-base64">Imagen JPG</label><input id="product-image-base64" className="form-control" type="file" accept=".jpg,.jpeg,image/jpeg" onChange={attachImage} /><small className="form-text">Solo JPG, máximo 5 MB. Se guarda en Base64.</small></div></div>{imageSource(form.imagen_url) && <div className="image-preview"><img src={imageSource(form.imagen_url)} alt="Vista previa" /><button className="btn btn-link btn-sm" type="button" onClick={() => setField("imagen_url", "")}>Quitar imagen</button></div>}<div className="status-toggle"><div><strong>¿Tiene caja?</strong><small>{form.tiene_caja ? "El producto se comercializa o empaqueta por caja." : "El producto se comercializa por unidad individual."}</small></div><label className="switch"><input type="checkbox" checked={form.tiene_caja} onChange={(event) => setField("tiene_caja", event.target.checked)} /><span /></label></div>{form.tiene_caja && <div className="product-form-grid mt-2"><div><label className="form-label" htmlFor="product-box-qty-base64">Cantidad por caja (unidades)</label><input id="product-box-qty-base64" className="form-control" type="number" min="1" placeholder="Ej: 12, 24, 50..." value={form.cantidad_caja} onChange={(event) => setField("cantidad_caja", event.target.value)} required={form.tiene_caja} /></div><div><label className="form-label" htmlFor="product-box-price-base64">Precio por caja</label><input id="product-box-price-base64" className="form-control" type="number" min="1" step="1" placeholder="Ej: 15000" value={form.precio_caja} onChange={(event) => setField("precio_caja", event.target.value)} /></div></div>}<div className="status-toggle"><div><strong>¿Notificar stock?</strong><small>{form.notificar_stock ? "Notificación activada (Sí)." : "No notificar stock (No)."}</small></div><label className="switch"><input type="checkbox" checked={form.notificar_stock} onChange={(event) => { const checked = event.target.checked; setField("notificar_stock", checked); if (!checked) setField("stock_notificacion", ""); }} /><span /></label></div>{form.notificar_stock && <div className="product-form-grid mt-2"><div className="product-form-wide"><label className="form-label" htmlFor="product-stock-notif-base64">Número de stock para notificación (debe ser igual o mayor a 1)</label><input id="product-stock-notif-base64" className="form-control" type="number" min="1" step="1" placeholder="Ej: 5, 10..." value={form.stock_notificacion} onChange={(event) => setField("stock_notificacion", event.target.value)} required={form.notificar_stock} /><small className="form-text">Indica el nivel de stock para notificación (debe ser igual o mayor a 1).</small></div></div>}<div className="status-toggle"><div><strong>Producto disponible</strong><small>Los productos inactivos no aparecen a los clientes.</small></div><label className="switch"><input type="checkbox" checked={form.activo} onChange={(event) => setField("activo", event.target.checked)} /><span /></label></div><div className="status-toggle"><div><strong>{form.afecto ? "Producto Afecto a IVA" : "Producto Exento de IVA"}</strong><small>{form.afecto ? "Marcado como afecto a impuestos (afecto = true)." : "Marcado como exento de impuestos (afecto = false)."}</small></div><label className="switch"><input type="checkbox" checked={form.afecto} onChange={(event) => setField("afecto", event.target.checked)} /><span /></label></div></div><footer><button className="btn btn-light" type="button" onClick={() => { setProduct(null); setForm(blankProduct); }}>Cancelar</button><button className="btn btn-primary" disabled={saving}>{saving ? "Guardando..." : <><Save size={17} />Guardar producto</>}</button></footer></form></div>}</>;
+        </div><span className="product-category">{categoryName(item.categoria_id)}</span><strong>{money.format(item.precio)}</strong><span>{item.cantidad}</span><span>{item.notificar_stock ? <span className="status-active" title={`Notificar stock <= ${item.stock_notificacion}`}>Sí ({item.stock_notificacion})</span> : <span className="status-inactive">No</span>}</span><span className={item.afecto ? "status-active" : "status-inactive"}>{item.afecto ? "Afecto" : "Exento"}</span><span className={item.activo ? "status-active" : "status-inactive"}>{item.activo ? "Activo" : "Inactivo"}</span><button className="icon-button category-edit" onClick={() => openProduct(item)} aria-label={`Editar ${item.nombre}`}><Pencil size={16} /></button></div>)}</div>}</section></div>{(product || form.categoria_id) && <div className="modal-backdrop-custom"><form className="category-modal product-modal" onSubmit={saveProduct}><header><div><p className="eyebrow">CATALOGO</p><h2>{product ? "Editar producto" : "Nuevo producto"}</h2></div><button type="button" className="icon-button" onClick={() => { setProduct(null); setForm(blankProduct); }}><X size={19} /></button></header><div className="modal-body-custom"><div className="product-form-grid"><div className="product-form-wide"><label className="form-label" htmlFor="product-category-base64">Categoría</label><select id="product-category-base64" className="form-select" value={form.categoria_id} onChange={(event) => setField("categoria_id", event.target.value)} required><option value="">Selecciona una categoría</option>{categories.filter((category) => category.activo || category.id === form.categoria_id).map((category) => <option key={category.id} value={category.id}>{category.nombre}</option>)}</select></div><div><label className="form-label" htmlFor="product-code-base64">Código</label><input id="product-code-base64" className="form-control" value={product ? form.codigo : ""} placeholder="Asignado automáticamente por Defontana" readOnly disabled style={{ backgroundColor: "#f1f5f9", cursor: "not-allowed", color: "#64748b" }} /><small className="form-text text-muted">{product ? "El código es gobernado por Defontana ERP." : "Defontana ERP asignará el código oficial automáticamente al guardar."}</small></div><div><label className="form-label" htmlFor="product-stock-base64">Stock</label><input id="product-stock-base64" className="form-control" type="number" step="1" value={form.cantidad} onChange={(event) => setField("cantidad", event.target.value)} required /></div><div className="product-form-wide"><label className="form-label" htmlFor="product-name-base64">Nombre</label><input id="product-name-base64" className="form-control" value={form.nombre} onChange={(event) => setField("nombre", event.target.value.toUpperCase())} required /></div><div><label className="form-label" htmlFor="product-price-base64">Precio base</label><input id="product-price-base64" className="form-control" type="number" min="1" value={form.precio} onChange={(event) => setField("precio", event.target.value)} required /></div><div><label className="form-label" htmlFor="product-image-base64">Imagen del producto</label><input id="product-image-base64" className="form-control" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={attachImage} disabled={enhancingImage} /><small className="form-text">JPG, PNG o WebP, máx. 5 MB. Se optimizará a JPG &le; 100 KB sobre fondo blanco puro.</small></div></div>{enhancingImage && (<div className="p-3 my-3 border rounded-3 bg-light text-center"><div className="d-flex align-items-center justify-content-center gap-2 mb-1"><div className="spinner-border spinner-border-sm text-primary" role="status" /><strong className="text-primary" style={{ fontSize: "0.88rem" }}>Mejorando imagen con IA...</strong></div><small className="text-muted d-block" style={{ fontSize: "0.76rem" }}>Restaurando nitidez, aislando fondo blanco puro (#FFFFFF) y ajustando a JPG &le; 100 KB</small></div>)}{imageEnhanceError && (<div className="alert alert-warning py-2 px-3 my-2 d-flex align-items-center justify-content-between" style={{ fontSize: "0.82rem" }}><span>{imageEnhanceError}</span><button type="button" className="btn-close btn-sm ms-2" onClick={() => setImageEnhanceError("")} /></div>)}{!enhancingImage && improvedImage && originalImage && (<div className="my-3 p-3 border rounded-3 bg-light"><div className="d-flex align-items-center justify-content-between mb-2"><span className="fw-semibold text-secondary" style={{ fontSize: "0.82rem" }}>Comparativa de optimización</span><div className="d-flex gap-2"><button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1" style={{ fontSize: "0.75rem", padding: "3px 8px" }} onClick={() => handleEnhanceImage(originalImage.b64, originalImage.sizeKb)} title="Volver a procesar imagen"><RotateCcw size={13} /> Volver a mejorar</button><button type="button" className="btn btn-sm btn-outline-danger" style={{ fontSize: "0.75rem", padding: "3px 8px" }} onClick={handleRemoveImage} title="Quitar imagen">Quitar</button></div></div><div className="row g-2"><div className="col-6"><div onClick={() => selectImageVersion("original")} className={`p-2 border rounded-3 h-100 text-center position-relative ${selectedImageVersion === "original" ? "border-primary bg-white shadow-sm" : "bg-light opacity-75"}`} style={{ cursor: "pointer", transition: "all 0.15s ease", borderWidth: selectedImageVersion === "original" ? "2px" : "1px" }}><div className="d-flex justify-content-between align-items-center mb-1"><span className="badge bg-secondary" style={{ fontSize: "0.68rem" }}>Antes (Original)</span><small className="text-muted fw-bold" style={{ fontSize: "0.72rem" }}>{originalImage.sizeKb} KB</small></div><div className="product-image-clickable position-relative d-flex align-items-center justify-content-center mx-auto rounded overflow-hidden" style={{ width: "90px", height: "90px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", cursor: "zoom-in" }} onClick={(e) => { e.stopPropagation(); setLightboxProduct({ nombre: `${form.nombre || "Producto"} — Original (Antes)`, codigo: form.codigo, imagen_url: originalImage.b64, categoria: { nombre: `${categoryName(form.categoria_id)} · ${originalImage.sizeKb} KB` } }); }} title="Pincha la lupa o la imagen para ver en grande"><img src={imageSource(originalImage.b64)} alt="Original" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} /><span className="product-image-zoom-hint" style={{ opacity: 0.9, transform: "none", width: "22px", height: "22px", bottom: "3px", right: "3px", borderRadius: "4px", background: "rgba(15, 23, 42, 0.75)", cursor: "pointer", pointerEvents: "auto" }} title="Ampliar con lupa"><Search size={12} /></span></div><div className="mt-1 d-flex justify-content-center"><button type="button" className="btn btn-sm btn-link text-decoration-none p-0 d-inline-flex align-items-center gap-1 text-secondary" style={{ fontSize: "0.7rem" }} onClick={(e) => { e.stopPropagation(); setLightboxProduct({ nombre: `${form.nombre || "Producto"} — Original (Antes)`, codigo: form.codigo, imagen_url: originalImage.b64, categoria: { nombre: `${categoryName(form.categoria_id)} · ${originalImage.sizeKb} KB` } }); }}><Search size={10} /> Ver en grande</button></div><div className="mt-2"><button type="button" className={`btn btn-sm w-100 py-1 ${selectedImageVersion === "original" ? "btn-secondary text-white" : "btn-outline-secondary"}`} style={{ fontSize: "0.72rem" }} onClick={(e) => { e.stopPropagation(); selectImageVersion("original"); }}>{selectedImageVersion === "original" ? "✓ Seleccionada" : "Conservar original"}</button></div></div></div><div className="col-6"><div onClick={() => selectImageVersion("improved")} className={`p-2 border rounded-3 h-100 text-center position-relative ${selectedImageVersion === "improved" ? "border-success bg-white shadow-sm" : "bg-light opacity-75"}`} style={{ cursor: "pointer", transition: "all 0.15s ease", borderWidth: selectedImageVersion === "improved" ? "2px" : "1px" }}><div className="d-flex justify-content-between align-items-center mb-1"><span className="badge bg-success" style={{ fontSize: "0.68rem" }}><Sparkles size={10} className="me-1" /> Después (Catálogo)</span><span className="badge bg-success text-white" style={{ fontSize: "0.72rem", fontWeight: 700 }}>{improvedImage.sizeKb} KB · JPG</span></div><div className="product-image-clickable position-relative d-flex align-items-center justify-content-center mx-auto rounded overflow-hidden" style={{ width: "90px", height: "90px", backgroundColor: "#FFFFFF", border: "1px solid #cbd5e1", cursor: "zoom-in" }} onClick={(e) => { e.stopPropagation(); setLightboxProduct({ nombre: `${form.nombre || "Producto"} — Optimizada con IA (Después)`, codigo: form.codigo, imagen_url: improvedImage.b64, categoria: { nombre: `${categoryName(form.categoria_id)} · ${improvedImage.sizeKb} KB · JPG` } }); }} title="Pincha la lupa o la imagen para ver en grande"><img src={imageSource(improvedImage.b64)} alt="Mejorada" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} /><span className="product-image-zoom-hint" style={{ opacity: 0.9, transform: "none", width: "22px", height: "22px", bottom: "3px", right: "3px", borderRadius: "4px", background: "rgba(16, 185, 129, 0.85)", cursor: "pointer", pointerEvents: "auto" }} title="Ampliar con lupa"><Search size={12} /></span></div><div className="mt-1 d-flex justify-content-center"><button type="button" className="btn btn-sm btn-link text-decoration-none p-0 d-inline-flex align-items-center gap-1 text-success fw-semibold" style={{ fontSize: "0.7rem" }} onClick={(e) => { e.stopPropagation(); setLightboxProduct({ nombre: `${form.nombre || "Producto"} — Optimizada con IA (Después)`, codigo: form.codigo, imagen_url: improvedImage.b64, categoria: { nombre: `${categoryName(form.categoria_id)} · ${improvedImage.sizeKb} KB · JPG` } }); }}><Search size={10} /> Ver en grande</button></div><div className="mt-2"><button type="button" className={`btn btn-sm w-100 py-1 ${selectedImageVersion === "improved" ? "btn-success text-white fw-semibold" : "btn-outline-success"}`} style={{ fontSize: "0.72rem" }} onClick={(e) => { e.stopPropagation(); selectImageVersion("improved"); }}>{selectedImageVersion === "improved" ? "✓ Usar mejorada (Activa)" : "Usar mejorada"}</button></div></div></div></div><div className="mt-2 text-center"><small className="text-muted" style={{ fontSize: "0.72rem" }}>{improvedImage.metodo === "gemini" ? "✨ Optimizado con IA Gemini sobre fondo blanco puro." : "🛡️ Optimizado con estudio profesional sobre fondo blanco puro."} Peso garantizado &le; 100 KB.</small></div></div>)}{!enhancingImage && !improvedImage && form.imagen_url && (<div className="d-flex align-items-center justify-content-between p-2 my-2 border rounded-3 bg-light"><div className="d-flex align-items-center gap-2"><div className="product-image-clickable position-relative d-flex align-items-center justify-content-center rounded overflow-hidden" style={{ width: "52px", height: "52px", backgroundColor: "#fff", border: "1px solid #e2e8f0", cursor: "zoom-in" }} onClick={() => { setLightboxProduct({ nombre: form.nombre || "Producto", codigo: form.codigo, imagen_url: form.imagen_url, categoria: { nombre: categoryName(form.categoria_id) } }); }} title="Pincha la lupa o la imagen para ver en grande"><img src={imageSource(form.imagen_url)} alt="Vista previa" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} /><span className="product-image-zoom-hint" style={{ opacity: 0.9, transform: "none", width: "18px", height: "18px", bottom: "2px", right: "2px", borderRadius: "3px", background: "rgba(15, 23, 42, 0.75)", cursor: "pointer" }} title="Ampliar con lupa"><Search size={11} /></span></div><div><strong className="d-block" style={{ fontSize: "0.82rem" }}>Imagen actual</strong><small className="text-muted" style={{ fontSize: "0.74rem" }}>{originalImage?.sizeKb || Math.round((form.imagen_url.length * 0.75) / 1024)} KB</small></div></div><div className="d-flex align-items-center gap-2"><button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1" style={{ fontSize: "0.78rem" }} onClick={() => { setLightboxProduct({ nombre: form.nombre || "Producto", codigo: form.codigo, imagen_url: form.imagen_url, categoria: { nombre: categoryName(form.categoria_id) } }); }} title="Ver imagen actual en grande"><Search size={13} /> Ver en grande</button><button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1" style={{ fontSize: "0.78rem" }} onClick={() => handleEnhanceImage(form.imagen_url, originalImage?.sizeKb || Math.round((form.imagen_url.length * 0.75) / 1024))}><Sparkles size={14} /> Mejorar con IA</button><button type="button" className="btn btn-link btn-sm text-danger p-0" style={{ fontSize: "0.78rem" }} onClick={handleRemoveImage}>Quitar</button></div></div>)}<div className="status-toggle"><div><strong>¿Tiene caja?</strong><small>{form.tiene_caja ? "El producto se comercializa o empaqueta por caja." : "El producto se comercializa por unidad individual."}</small></div><label className="switch"><input type="checkbox" checked={form.tiene_caja} onChange={(event) => setField("tiene_caja", event.target.checked)} /><span /></label></div>{form.tiene_caja && <div className="product-form-grid mt-2"><div><label className="form-label" htmlFor="product-box-qty-base64">Cantidad por caja (unidades)</label><input id="product-box-qty-base64" className="form-control" type="number" min="1" placeholder="Ej: 12, 24, 50..." value={form.cantidad_caja} onChange={(event) => setField("cantidad_caja", event.target.value)} required={form.tiene_caja} /></div><div><label className="form-label" htmlFor="product-box-price-base64">Precio por caja</label><input id="product-box-price-base64" className="form-control" type="number" min="1" step="1" placeholder="Ej: 15000" value={form.precio_caja} onChange={(event) => setField("precio_caja", event.target.value)} /></div></div>}<div className="status-toggle"><div><strong>¿Notificar stock?</strong><small>{form.notificar_stock ? "Notificación activada (Sí)." : "No notificar stock (No)."}</small></div><label className="switch"><input type="checkbox" checked={form.notificar_stock} onChange={(event) => { const checked = event.target.checked; setField("notificar_stock", checked); if (!checked) setField("stock_notificacion", ""); }} /><span /></label></div>{form.notificar_stock && <div className="product-form-grid mt-2"><div className="product-form-wide"><label className="form-label" htmlFor="product-stock-notif-base64">Número de stock para notificación (debe ser igual o mayor a 1)</label><input id="product-stock-notif-base64" className="form-control" type="number" min="1" step="1" placeholder="Ej: 5, 10..." value={form.stock_notificacion} onChange={(event) => setField("stock_notificacion", event.target.value)} required={form.notificar_stock} /><small className="form-text">Indica el nivel de stock para notificación (debe ser igual o mayor a 1).</small></div></div>}<div className="status-toggle"><div><strong>Producto disponible</strong><small>Los productos inactivos no aparecen a los clientes.</small></div><label className="switch"><input type="checkbox" checked={form.activo} onChange={(event) => setField("activo", event.target.checked)} /><span /></label></div><div className="status-toggle"><div><strong>{form.afecto ? "Producto Afecto a IVA" : "Producto Exento de IVA"}</strong><small>{form.afecto ? "Marcado como afecto a impuestos (afecto = true)." : "Marcado como exento de impuestos (afecto = false)."}</small></div><label className="switch"><input type="checkbox" checked={form.afecto} onChange={(event) => setField("afecto", event.target.checked)} /><span /></label></div></div><footer><button className="btn btn-light" type="button" onClick={() => { setProduct(null); setForm(blankProduct); }}>Cancelar</button><button className="btn btn-primary" disabled={saving}>{saving ? "Guardando..." : <><Save size={17} />Guardar producto</>}</button></footer></form></div>}{lightboxProduct && (<ProductImageLightbox product={lightboxProduct} onClose={() => setLightboxProduct(null)} />)}</>;
 }
 
 function UserManager() {
@@ -2079,7 +2195,7 @@ function AdminOrderManager({ initialOpenCrearPedidoVoz = false, onResetInitialOp
             <label className="form-label text-secondary small mb-1">Agregar Producto</label>
             <input
               className="form-control"
-              placeholder="Buscar por nombre..."
+              placeholder="Buscar por producto o código..."
               value={productSearch}
               onChange={(e) => setProductSearch(e.target.value)}
             />
@@ -2099,7 +2215,7 @@ function AdminOrderManager({ initialOpenCrearPedidoVoz = false, onResetInitialOp
                   >
                     <span>
                       <strong className="d-block text-truncate" style={{ maxWidth: "280px" }}>{prod.nombre}</strong>
-                      <small className="text-muted">{money.format(Number(prod.precio) || 0)}</small>
+                      <small className="text-muted">{prod.codigo ? `${prod.codigo} · ` : ""}{money.format(Number(prod.precio) || 0)}</small>
                     </span>
                     <Plus size={16} className="text-primary" />
                   </button>
@@ -3375,7 +3491,7 @@ useEffect(() => {
 
   const total = cart.reduce((sum, item) => sum + Number(item.precio_cliente ?? item.precio) * item.quantity, 0);
   return <main className="customer-app"><header className="customer-topbar"><div className="container d-flex align-items-center justify-content-between"><div className="customer-brand"><BrandMark /><strong>Distribuidora Tridente</strong></div><button className="btn btn-light btn-sm" onClick={loadOrders}><ClipboardList size={17} />Mis pedidos</button></div></header><div className="container py-4 py-lg-5"><header className="customer-heading"><p className="eyebrow">PORTAL DE PEDIDOS</p><h1>Hola, {customer.nombre}</h1><p>Selecciona los productos que necesitas para tu próximo despacho.</p></header>
-    {view === "orders" ? <section className="content-panel"><button className="btn btn-link px-0 mb-3" onClick={() => setView("shop")}>Volver al catálogo</button><h2>Pedidos pendientes</h2>{orders.length ? orders.map((order) => <article className="order-row" key={order.id}><strong>{order.estado}</strong><span>{money.format(order.total)}</span><span>{order.detalles.length} productos</span></article>) : <p className="text-secondary mb-0">No hay pedidos pendientes.</p>}</section> : <div className="row g-4"><section className="col-lg-8"><div className="search-field"><Search size={20} /><label htmlFor="search" className="visually-hidden">Buscar producto</label><input id="search" className="form-control form-control-lg" placeholder="Busca por nombre de producto" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
+    {view === "orders" ? <section className="content-panel"><button className="btn btn-link px-0 mb-3" onClick={() => setView("shop")}>Volver al catálogo</button><h2>Pedidos pendientes</h2>{orders.length ? orders.map((order) => <article className="order-row" key={order.id}><strong>{order.estado}</strong><span>{money.format(order.total)}</span><span>{order.detalles.length} productos</span></article>) : <p className="text-secondary mb-0">No hay pedidos pendientes.</p>}</section> : <div className="row g-4"><section className="col-lg-8"><div className="search-field"><Search size={20} /><label htmlFor="search" className="visually-hidden">Buscar producto</label><input id="search" className="form-control form-control-lg" placeholder="Buscar por producto o código" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
       <div className="product-grid mt-4">{products.map((product) => <article className="product" key={product.id}><div className={`product-image ${((product.categoria?.nombre || (typeof categoryName === 'function' ? categoryName(product.categoria_id) : '') || "").toUpperCase().trim() === "DESECHABLES") ? "product-image-desechables" : ""}`}>{product.imagen_url ? <img src={product.imagen_url} alt="" /> : <Package size={30} />}</div><div className="product-meta"><small>{product.codigo}</small>{product.tiene_caja && product.cantidad_caja ? <small className="product-caja-badge">Caja x{product.cantidad_caja}</small> : null}</div><h2>{product.nombre}</h2><strong>{money.format(product.precio_cliente ?? product.precio)}</strong><button className="btn btn-outline-primary mt-3" onClick={() => add(product)}><Plus size={17} />Agregar</button></article>)}</div></section>
       <aside className="col-lg-4">
         <div className="cart">
@@ -5176,7 +5292,7 @@ function Shop({ customer, onLogout, onProfileUpdated, vendorSession, onExitVendo
                         <Search size={18} />
                         <input
                           className="form-control"
-                          placeholder={isListening ? "🎙️ Escuchando... di el nombre del producto" : "Busca por nombre de producto..."}
+                          placeholder={isListening ? "🎙️ Escuchando... di el nombre o código del producto" : "Buscar por producto o código..."}
                           value={query}
                           onChange={(event) => setQuery(event.target.value)}
                         />
