@@ -11,7 +11,8 @@ logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import Date, String, and_, cast, func, or_, select, text
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, load_only, selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.api.dependencies import (
     AdminOrVendedorUser,
@@ -110,6 +111,9 @@ from app.schemas.dto import (
     MessageResponse,
     CustomerSelectItemOutput,
     CustomerUpdate,
+    DashboardCustomerRankItem,
+    DashboardProductRankItem,
+    DashboardResumenOutput,
     DictadoInterpretadoInput,
     DictadoInterpretadoOutput,
     DetalleVentaVendedorOutput,
@@ -872,22 +876,32 @@ def list_products(
     customer_id: UUID | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=15, ge=1, le=2000),
+    include_images: bool = Query(default=True),
 ) -> ProductPage:
+    def _val(x, def_val=None):
+        if x is None or hasattr(x, "default") or type(x).__name__ in ("FieldInfo", "Query"):
+            return def_val
+        return x
+
+    include_imgs = bool(_val(include_images, True))
+    filters = [Producto.eliminado_at.is_(None), Producto.activo.is_(True)]
+    if category_id:
+        filters.append(Producto.categoria_id == category_id)
+    if search:
+        term = f"%{search.strip()}%"
+        filters.append(or_(Producto.nombre.ilike(term), Producto.codigo.ilike(term)))
+
+    total = database.scalar(select(func.count(Producto.id)).where(*filters)) or 0
+    load_options = [selectinload(Producto.categoria)]
+    if not include_imgs:
+        load_options.append(defer(Producto.imagen_url))
+
     statement = (
         select(Producto)
         .outerjoin(Producto.categoria)
-        .options(selectinload(Producto.categoria))
-        .where(Producto.eliminado_at.is_(None), Producto.activo.is_(True))
-    )
-    if category_id:
-        statement = statement.where(Producto.categoria_id == category_id)
-    if search:
-        term = f"%{search.strip()}%"
-        statement = statement.where(or_(Producto.nombre.ilike(term), Producto.codigo.ilike(term)))
-    customer = database.get(Cliente, customer_id) if customer_id else None
-    total = database.scalar(select(func.count()).select_from(statement.subquery())) or 0
-    products = database.scalars(
-        statement.order_by(
+        .options(*load_options)
+        .where(*filters)
+        .order_by(
             Categoria.orden.asc().nulls_last(),
             func.lower(Categoria.nombre).asc().nulls_last(),
             func.lower(Producto.nombre).asc(),
@@ -895,6 +909,20 @@ def list_products(
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
+    customer = (
+        database.scalar(
+            select(Cliente)
+            .options(load_only(Cliente.id, Cliente.porcentaje))
+            .where(Cliente.id == customer_id)
+        )
+        if customer_id
+        else None
+    )
+    products = list(database.scalars(statement))
+    if not include_imgs:
+        for product in products:
+            set_committed_value(product, "imagen_url", None)
+
     return ProductPage(
         items=[
             ProductOutput.model_validate(product, from_attributes=True).model_copy(
@@ -921,23 +949,34 @@ def list_admin_products(
     stock_lt: int | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=10, ge=1, le=2000),
+    include_images: bool = Query(default=True),
 ) -> ProductPage:
+    def _val(x, def_val=None):
+        if x is None or hasattr(x, "default") or type(x).__name__ in ("FieldInfo", "Query"):
+            return def_val
+        return x
+
+    include_imgs = bool(_val(include_images, True))
+    filters = [Producto.eliminado_at.is_(None)]
+    if category_id:
+        filters.append(Producto.categoria_id == category_id)
+    if search:
+        term = f"%{search.strip()}%"
+        filters.append(or_(Producto.nombre.ilike(term), Producto.codigo.ilike(term)))
+    if stock_lt is not None:
+        filters.append(Producto.cantidad < stock_lt)
+
+    total = database.scalar(select(func.count(Producto.id)).where(*filters)) or 0
+    load_options = [selectinload(Producto.categoria)]
+    if not include_imgs:
+        load_options.append(defer(Producto.imagen_url))
+
     statement = (
         select(Producto)
         .outerjoin(Producto.categoria)
-        .options(selectinload(Producto.categoria))
-        .where(Producto.eliminado_at.is_(None))
-    )
-    if category_id:
-        statement = statement.where(Producto.categoria_id == category_id)
-    if search:
-        term = f"%{search.strip()}%"
-        statement = statement.where(or_(Producto.nombre.ilike(term), Producto.codigo.ilike(term)))
-    if stock_lt is not None:
-        statement = statement.where(Producto.cantidad < stock_lt)
-    total = database.scalar(select(func.count()).select_from(statement.subquery())) or 0
-    products = database.scalars(
-        statement.order_by(
+        .options(*load_options)
+        .where(*filters)
+        .order_by(
             Categoria.orden.asc().nulls_last(),
             Categoria.nombre.asc().nulls_last(),
             Producto.nombre.asc(),
@@ -945,7 +984,12 @@ def list_admin_products(
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
-    return ProductPage(items=list(products), total=total, page=page, page_size=page_size)
+    products = list(database.scalars(statement))
+    if not include_imgs:
+        for product in products:
+            set_committed_value(product, "imagen_url", None)
+
+    return ProductPage(items=products, total=total, page=page, page_size=page_size)
 
 
 @router.get("/admin/productos/alertas-stock", response_model=list[ProductOutput], tags=["Productos"])
@@ -1408,8 +1452,126 @@ def customer_order_history(customer_id: UUID, database: DatabaseSession, current
 
 
 @router.get("/pedidos", response_model=list[OrderOutput], tags=["Pedidos"])
-def list_orders(database: DatabaseSession, _: AdminUser) -> list[object]:
-    return OrderService(database).list_all()
+def list_orders(
+    database: DatabaseSession,
+    _: AdminUser,
+    limit: int | None = Query(default=None, ge=1, le=5000),
+) -> list[object]:
+    limit_val = None if (limit is None or hasattr(limit, "default") or type(limit).__name__ in ("FieldInfo", "Query")) else limit
+    return OrderService(database).list_all(limit=limit_val)
+
+
+@router.get("/admin/dashboard/resumen", response_model=DashboardResumenOutput, tags=["Dashboard"])
+def get_admin_dashboard_summary(
+    database: DatabaseSession,
+    _: AdminUser,
+    desde: date | None = Query(default=None),
+    hasta: date | None = Query(default=None),
+) -> DashboardResumenOutput:
+    """Calcula KPIs comerciales y rankings Top 10 directamente en SQL para el Dashboard."""
+    def _val(x, def_val=None):
+        if x is None or hasattr(x, "default") or type(x).__name__ in ("FieldInfo", "Query"):
+            return def_val
+        return x
+
+    desde_val = _val(desde, None)
+    hasta_val = _val(hasta, None)
+    chile_tz = ZoneInfo("America/Santiago")
+
+    filters = [func.lower(Estado.nombre) != "cancelado"]
+    if desde_val:
+        from_dt = datetime.combine(desde_val, datetime.min.time(), tzinfo=chile_tz)
+        filters.append(Pedido.created_at >= from_dt)
+    if hasta_val:
+        to_dt = datetime.combine(hasta_val, datetime.max.time(), tzinfo=chile_tz)
+        filters.append(Pedido.created_at <= to_dt)
+
+    # 1. Totales de ventas y cantidad de pedidos
+    totals_row = database.execute(
+        select(
+            func.coalesce(func.sum(Pedido.total), 0).label("ventas_totales"),
+            func.count(Pedido.id).label("cantidad_pedidos"),
+        )
+        .select_from(Pedido)
+        .join(Estado, Pedido.estado_id == Estado.id)
+        .where(*filters)
+    ).one()
+
+    # 2. Unidades vendidas
+    unidades_vendidas = (
+        database.scalar(
+            select(func.coalesce(func.sum(DetallePedido.cantidad), 0))
+            .select_from(DetallePedido)
+            .join(Pedido, DetallePedido.pedido_id == Pedido.id)
+            .join(Estado, Pedido.estado_id == Estado.id)
+            .where(*filters)
+        )
+        or 0
+    )
+
+    # 3. Top 10 Clientes por monto
+    customer_rows = database.execute(
+        select(
+            Cliente.id.label("id"),
+            func.coalesce(
+                func.nullif(Cliente.nombre, ""),
+                func.nullif(Cliente.alias, ""),
+                func.nullif(Cliente.rut, ""),
+                func.nullif(Cliente.celular, ""),
+                "Cliente",
+            ).label("name"),
+            func.count(Pedido.id).label("orders"),
+            func.coalesce(func.sum(Pedido.total), 0).label("total"),
+        )
+        .select_from(Pedido)
+        .join(Estado, Pedido.estado_id == Estado.id)
+        .join(Cliente, Pedido.cliente_id == Cliente.id)
+        .where(*filters)
+        .group_by(Cliente.id, Cliente.nombre, Cliente.alias, Cliente.rut, Cliente.celular)
+        .order_by(func.sum(Pedido.total).desc())
+        .limit(10)
+    ).all()
+
+    # 4. Top 10 Productos por unidades vendidas y monto
+    product_rows = database.execute(
+        select(
+            DetallePedido.producto_id.label("id"),
+            func.max(DetallePedido.nombre_producto).label("name"),
+            func.coalesce(func.sum(DetallePedido.cantidad), 0).label("units"),
+            func.coalesce(func.sum(DetallePedido.subtotal), 0).label("total"),
+        )
+        .select_from(DetallePedido)
+        .join(Pedido, DetallePedido.pedido_id == Pedido.id)
+        .join(Estado, Pedido.estado_id == Estado.id)
+        .where(*filters)
+        .group_by(DetallePedido.producto_id)
+        .order_by(func.sum(DetallePedido.cantidad).desc(), func.sum(DetallePedido.subtotal).desc())
+        .limit(10)
+    ).all()
+
+    return DashboardResumenOutput(
+        ventas_totales=Decimal(str(totals_row.ventas_totales or 0)),
+        cantidad_pedidos=int(totals_row.cantidad_pedidos or 0),
+        unidades_vendidas=int(unidades_vendidas),
+        ranking_clientes=[
+            DashboardCustomerRankItem(
+                id=row.id,
+                name=row.name or "Cliente",
+                orders=int(row.orders or 0),
+                total=Decimal(str(row.total or 0)),
+            )
+            for row in customer_rows
+        ],
+        ranking_productos=[
+            DashboardProductRankItem(
+                id=row.id,
+                name=row.name or "Producto",
+                units=int(row.units or 0),
+                total=Decimal(str(row.total or 0)),
+            )
+            for row in product_rows
+        ],
+    )
 
 
 @router.put("/pedidos/{order_id}", response_model=OrderOutput, tags=["Pedidos"])
@@ -1541,7 +1703,16 @@ def order_pdf(order_id: UUID, database: DatabaseSession, _: AdminUser) -> Respon
 def list_credits(database: DatabaseSession, _: AdminUser, pagado: bool = False) -> list[Credito]:
     statement = (
         select(Credito)
-        .options(selectinload(Credito.cliente), selectinload(Credito.pedido))
+        .options(
+            selectinload(Credito.cliente).load_only(
+                Cliente.id,
+                Cliente.rut,
+                Cliente.nombre,
+                Cliente.alias,
+                Cliente.celular,
+            ),
+            selectinload(Credito.pedido).load_only(Pedido.id, Pedido.total),
+        )
         .where(Credito.pagado.is_(pagado))
         .order_by(Credito.fecha_vencimiento.desc())
     )

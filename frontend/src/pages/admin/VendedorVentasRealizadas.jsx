@@ -7,6 +7,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../services/api";
+import ViewLoading from "../../components/ViewLoading";
 
 const money = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
 
@@ -175,7 +176,7 @@ export default function VendedorVentasRealizadas({ onOpenGenerarVenta, isVendedo
         </section>
 
         {/* Panel de contenido y filtros nativos */}
-        <section className="content-panel">
+        <section className="content-panel view-loading-host">
           <div className="panel-heading">
             <div>
               <h2>Listado de ventas</h2>
@@ -228,9 +229,15 @@ export default function VendedorVentasRealizadas({ onOpenGenerarVenta, isVendedo
 
           {error && <div className="alert alert-danger mt-3 mb-0">{error}</div>}
 
-          {loading ? (
-            <p className="mt-4 text-secondary">Cargando ventas realizadas...</p>
-          ) : filteredItems.length === 0 ? (
+          <ViewLoading
+            loading={loading}
+            hasData={filteredItems.length > 0}
+            variant="cards"
+            title="Cargando ventas realizadas..."
+            subtitle="Consultando historial y estados de venta"
+          />
+
+          {(!loading || filteredItems.length > 0) && (filteredItems.length === 0 ? (
             <div className="text-center py-5">
               <p className="history-filter-empty mb-3">
                 {search || desde !== monthStart || hasta !== today
@@ -301,7 +308,7 @@ export default function VendedorVentasRealizadas({ onOpenGenerarVenta, isVendedo
                 );
               })}
             </div>
-          )}
+          ))}
         </section>
       </div>
 

@@ -891,6 +891,28 @@ class MejorarImagenOutput(BaseModel):
     mensaje: str | None = None
 
 
+class DashboardCustomerRankItem(BaseModel):
+    id: UUID
+    name: str
+    orders: int
+    total: Decimal
+
+
+class DashboardProductRankItem(BaseModel):
+    id: UUID
+    name: str
+    units: int
+    total: Decimal
+
+
+class DashboardResumenOutput(BaseModel):
+    ventas_totales: Decimal
+    cantidad_pedidos: int
+    unidades_vendidas: int
+    ranking_clientes: list[DashboardCustomerRankItem]
+    ranking_productos: list[DashboardProductRankItem]
+
+
 
 
 

@@ -20,6 +20,7 @@ import {
 import { api } from "../../services/api";
 import { formatDateTime } from "../../main";
 import StockAlertBell from "../../components/admin/StockAlertBell";
+import ViewLoading from "../../components/ViewLoading";
 
 const money = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
 
@@ -274,7 +275,7 @@ export default function AdminVentasManager({ onOpenGenerarVenta }) {
         {error && <div className="alert alert-danger mb-4">{error}</div>}
 
         {/* 3. Panel: Comisiones por Vendedor */}
-        <section className="content-panel mb-4">
+        <section className="content-panel view-loading-host mb-4">
           <div className="panel-heading">
             <div>
               <h2>Comisiones por Vendedor</h2>
@@ -297,9 +298,15 @@ export default function AdminVentasManager({ onOpenGenerarVenta }) {
             </div>
           </div>
 
-          {loading ? (
-            <p className="mt-3 text-secondary">Cargando resumen de comisiones...</p>
-          ) : data.vendedores_resumen.length === 0 ? (
+          <ViewLoading
+            loading={loading}
+            hasData={data.vendedores_resumen.length > 0}
+            variant="table"
+            title="Calculando comisiones..."
+            subtitle="Consolidando ventas del periodo"
+          />
+
+          {(!loading || data.vendedores_resumen.length > 0) && (data.vendedores_resumen.length === 0 ? (
             <p className="history-filter-empty py-4 text-center">
               No hay ventas registradas por vendedores en el periodo seleccionado.
             </p>
@@ -357,11 +364,11 @@ export default function AdminVentasManager({ onOpenGenerarVenta }) {
                 );
               })}
             </div>
-          )}
+          ))}
         </section>
 
         {/* 4. Panel: Pedidos Realizados */}
-        <section className="content-panel" id="pedidos-realizados-section">
+        <section className="content-panel view-loading-host" id="pedidos-realizados-section">
           <div className="panel-heading">
             <div>
               <h2>
@@ -390,9 +397,15 @@ export default function AdminVentasManager({ onOpenGenerarVenta }) {
             </div>
           </div>
 
-          {loading ? (
-            <p className="mt-4 text-secondary">Cargando pedidos realizados...</p>
-          ) : filteredItems.length === 0 ? (
+          <ViewLoading
+            loading={loading}
+            hasData={filteredItems.length > 0}
+            variant="table"
+            title="Cargando pedidos realizados..."
+            subtitle="Obteniendo detalle de ventas"
+          />
+
+          {(!loading || filteredItems.length > 0) && (filteredItems.length === 0 ? (
             <div className="text-center py-5">
               <p className="history-filter-empty mb-2">
                 {search || hasActiveFilters
@@ -478,7 +491,7 @@ export default function AdminVentasManager({ onOpenGenerarVenta }) {
                 );
               })}
             </div>
-          )}
+          ))}
         </section>
       </div>
 
