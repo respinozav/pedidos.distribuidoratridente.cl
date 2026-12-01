@@ -86,7 +86,7 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
   const cargarCatalogo = async (customerId = null) => {
     setLoadingCatalog(true);
     try {
-      const params = { page: 1, page_size: 2000 };
+      const params = { page: 1, page_size: 2000, include_images: false };
       if (customerId) {
         params.customer_id = customerId;
       }
