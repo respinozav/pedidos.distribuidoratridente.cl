@@ -26,6 +26,7 @@ import FaqTutorials from "./components/FaqTutorials";
 import ModalCrearPedidoVoz from "./components/admin/ModalCrearPedidoVoz";
 import { useSessionInactivity } from "./hooks/useSessionInactivity";
 import LoadingScreen from "./components/LoadingScreen";
+import ViewLoading from "./components/ViewLoading";
 import { loadingService } from "./services/loadingService";
 
 
@@ -790,7 +791,7 @@ const [error, setError] = useState("");
   const categoryName = (id) => categories.find((category) => category.id === id)?.nombre ?? "Sin categoría";
 
   async function loadProducts() {
-    loadingService.show("Cargando....");
+    setLoading(true);
     try {
       const { data } = await api.get("/admin/productos", { params: { category_id: selectedCategory || undefined, search: productSearch.trim() || undefined, stock_lt: stockThreshold === "" ? undefined : Number(stockThreshold), page, page_size: 10 } });
       setProducts(data.items);
@@ -799,7 +800,6 @@ const [error, setError] = useState("");
       setError("No fue posible cargar los productos.");
     } finally {
       setLoading(false);
-      loadingService.hide();
     }
   }
 
@@ -1099,7 +1099,7 @@ const [error, setError] = useState("");
     }
   }
 
-  return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">CATALOGO</p><h1>Productos</h1></div><div className="topbar-actions"><span className="topbar-date d-none d-sm-inline">Gestión de Productos</span><button className="btn btn-primary" onClick={() => openProduct()}><Plus size={18} />Nuevo producto</button><StockAlertBell /></div></header><div className="admin-content"><section className="admin-summary"><div><p className="eyebrow">INVENTARIO</p><h2>Controla tus Productos</h2><p>Gestiona precios, disponibilidad y stock para los pedidos de clientes.</p></div><div className="summary-metric"><span>{products.length}</span><small>Productos registrados</small></div></section><section className="content-panel"><div className="panel-heading"><div><h2>Listado de productos</h2><p>Productos activos e inactivos del catálogo.</p></div><span className="panel-count">{products.length} registros</span></div>{error && <div className="alert alert-danger mt-3">{error}</div>}{loading ? <p className="mt-4 text-secondary">Cargando productos...</p> : <div className="product-table mt-4"><div className="product-table-head"><span>Producto</span><span>Categoría</span><span>Precio</span><span>Stock</span><span>Notif. Stock</span><span>IVA</span><span>Estado</span><span>Acciones</span></div>{products.map((item) => <div className="product-row" key={item.id}>        <div className="product-name">
+  return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">CATALOGO</p><h1>Productos</h1></div><div className="topbar-actions"><span className="topbar-date d-none d-sm-inline">Gestión de Productos</span><button className="btn btn-primary" onClick={() => openProduct()}><Plus size={18} />Nuevo producto</button><StockAlertBell /></div></header><div className="admin-content"><section className="admin-summary"><div><p className="eyebrow">INVENTARIO</p><h2>Controla tus Productos</h2><p>Gestiona precios, disponibilidad y stock para los pedidos de clientes.</p></div><div className="summary-metric"><span>{totalProducts}</span><small>Productos registrados</small></div></section><section className="content-panel view-loading-host"><div className="panel-heading"><div><h2>Listado de productos</h2><p>Productos activos e inactivos del catálogo.</p></div><span className="panel-count">{totalProducts} registros</span></div>{error && <div className="alert alert-danger mt-3">{error}</div>}<ViewLoading loading={loading} hasData={products.length > 0} variant="table" title="Cargando productos..." subtitle="Consultando catálogo e inventario" />{(!loading || products.length > 0) && <div className="product-table mt-4"><div className="product-table-head"><span>Producto</span><span>Categoría</span><span>Precio</span><span>Stock</span><span>Notif. Stock</span><span>IVA</span><span>Estado</span><span>Acciones</span></div>{products.map((item) => <div className="product-row" key={item.id}>        <div className="product-name">
           <span
             className={`product-thumb position-relative ${item.imagen_url ? "product-image-clickable" : ""}`}
             style={{ cursor: item.imagen_url ? "zoom-in" : "default" }}
@@ -1545,7 +1545,7 @@ function AdminOrderManager({ initialOpenCrearPedidoVoz = false, onResetInitialOp
     if (productSearch.trim().length >= 2 && orderToEdit) {
       setIsSearching(true);
       const delay = setTimeout(() => {
-        api.get("/productos", { params: { search: productSearch, page_size: 5 } })
+        api.get("/productos", { params: { search: productSearch, page_size: 5, include_images: false } })
           .then(({ data }) => setSearchResults(data.items || data || []))
           .catch(() => setSearchResults([]))
           .finally(() => setIsSearching(false));
@@ -1645,6 +1645,7 @@ function AdminOrderManager({ initialOpenCrearPedidoVoz = false, onResetInitialOp
   };
 
   async function loadOrders() {
+    setLoading(true);
     try {
       const [{ data: ordersData }, { data: statesData }] = await Promise.all([api.get("/pedidos"), api.get("/estados")]);
       setOrders(ordersData);
@@ -1981,7 +1982,7 @@ function AdminOrderManager({ initialOpenCrearPedidoVoz = false, onResetInitialOp
     }));
   }
 
-  return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">OPERACION</p><h1>Pedidos</h1></div><div className="topbar-actions"><button type="button" className="btn btn-outline-secondary d-flex align-items-center gap-2 shadow-sm" onClick={syncAllDefontanaPending} disabled={batchSyncingDefontana} title="Sincronizar pedidos pendientes con Defontana ERP"><RotateCcw size={16} className={batchSyncingDefontana ? "animate-spin" : ""} /><span>{batchSyncingDefontana ? "Sincronizando..." : "Sincronizar Defontana"}</span></button><button type="button" className="btn btn-primary d-flex align-items-center gap-2 shadow-sm" onClick={() => setIsCreateVoiceModalOpen(true)}><Plus size={17} /><span>Realizar pedido</span></button><span className="topbar-date d-none d-sm-inline">Seguimiento de pedidos</span><StockAlertBell /></div></header><div className="admin-content"><section className="admin-summary"><div><p className="eyebrow">PEDIDOS</p><h2>Controla todos los pedidos</h2><p>Consulta solicitudes de todos tus clientes y revisa su detalle.</p></div><div className="summary-metric"><span>{visibleOrders.length}</span><small>Pedidos visibles</small></div></section><section className="content-panel"><div className="panel-heading"><div><h2>Listado de pedidos</h2><p>Filtra por estado, cliente, código de pedido o rango de fechas.</p></div><span className="panel-count">{visibleOrders.length} pedidos</span></div><div className="admin-order-filters"><label className="filter-estado">Estado<select className="form-select" value={filters.estado} onChange={(event) => setFilters((current) => ({ ...current, estado: event.target.value }))}><option>Pedido</option><option>Despachado</option><option>Entregado</option><option>Cancelado</option></select></label><label className="filter-cliente">Cliente<input className="form-control" type="search" placeholder="Alias, nombre, RUT o celular..." value={filters.cliente} onChange={(event) => setFilters((current) => ({ ...current, cliente: event.target.value }))} /></label><label className="filter-pedido">Pedido<input className="form-control" type="search" placeholder="Ej. 4CB969B1" value={filters.codigo} onChange={(event) => setFilters((current) => ({ ...current, codigo: event.target.value }))} /></label><label className="filter-desde">Desde<input className="form-control" type="date" value={filters.desde} onChange={(event) => setFilters((current) => ({ ...current, desde: event.target.value }))} /></label><label className="filter-hasta">Hasta<input className="form-control" type="date" value={filters.hasta} onChange={(event) => setFilters((current) => ({ ...current, hasta: event.target.value }))} /></label></div>{error && <div className="alert alert-danger mt-3 mb-0">{error}</div>}{loading ? <p className="mt-4 text-secondary">Cargando pedidos...</p> : <><div className="admin-order-table mt-4"><div className="admin-order-head"><span>Pedido</span><span>Cliente</span><span>Fecha</span><span>Estado</span><span>Total</span><span>Acciones</span></div>{paginatedOrders.map((order) => {
+  return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">OPERACION</p><h1>Pedidos</h1></div><div className="topbar-actions"><button type="button" className="btn btn-outline-secondary d-flex align-items-center gap-2 shadow-sm" onClick={syncAllDefontanaPending} disabled={batchSyncingDefontana} title="Sincronizar pedidos pendientes con Defontana ERP"><RotateCcw size={16} className={batchSyncingDefontana ? "animate-spin" : ""} /><span>{batchSyncingDefontana ? "Sincronizando..." : "Sincronizar Defontana"}</span></button><button type="button" className="btn btn-primary d-flex align-items-center gap-2 shadow-sm" onClick={() => setIsCreateVoiceModalOpen(true)}><Plus size={17} /><span>Realizar pedido</span></button><span className="topbar-date d-none d-sm-inline">Seguimiento de pedidos</span><StockAlertBell /></div></header><div className="admin-content"><section className="admin-summary"><div><p className="eyebrow">PEDIDOS</p><h2>Controla todos los pedidos</h2><p>Consulta solicitudes de todos tus clientes y revisa su detalle.</p></div><div className="summary-metric"><span>{visibleOrders.length}</span><small>Pedidos visibles</small></div></section><section className="content-panel view-loading-host"><div className="panel-heading"><div><h2>Listado de pedidos</h2><p>Filtra por estado, cliente, código de pedido o rango de fechas.</p></div><span className="panel-count">{visibleOrders.length} pedidos</span></div><div className="admin-order-filters"><label className="filter-estado">Estado<select className="form-select" value={filters.estado} onChange={(event) => setFilters((current) => ({ ...current, estado: event.target.value }))}><option>Pedido</option><option>Despachado</option><option>Entregado</option><option>Cancelado</option></select></label><label className="filter-cliente">Cliente<input className="form-control" type="search" placeholder="Alias, nombre, RUT o celular..." value={filters.cliente} onChange={(event) => setFilters((current) => ({ ...current, cliente: event.target.value }))} /></label><label className="filter-pedido">Pedido<input className="form-control" type="search" placeholder="Ej. 4CB969B1" value={filters.codigo} onChange={(event) => setFilters((current) => ({ ...current, codigo: event.target.value }))} /></label><label className="filter-desde">Desde<input className="form-control" type="date" value={filters.desde} onChange={(event) => setFilters((current) => ({ ...current, desde: event.target.value }))} /></label><label className="filter-hasta">Hasta<input className="form-control" type="date" value={filters.hasta} onChange={(event) => setFilters((current) => ({ ...current, hasta: event.target.value }))} /></label></div>{error && <div className="alert alert-danger mt-3 mb-0">{error}</div>}<ViewLoading loading={loading} hasData={orders.length > 0} variant="table" title="Cargando pedidos..." subtitle="Obteniendo órdenes y estados de despacho" />{(!loading || orders.length > 0) && <><div className="admin-order-table mt-4"><div className="admin-order-head"><span>Pedido</span><span>Cliente</span><span>Fecha</span><span>Estado</span><span>Total</span><span>Acciones</span></div>{paginatedOrders.map((order) => {
     const stateName = getOrderStateName(order);
     const customerName = order.cliente?.alias || order.cliente?.nombre || order.cliente?.rut || order.cliente?.celular || "Cliente";
     const customerSub = order.cliente?.alias
@@ -2362,51 +2363,51 @@ async function loadCredits() {
     return <span className={badgeClass}>{label}</span>;
   };
 
-  return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">COBRANZAS</p><h1>Créditos</h1></div><div className="topbar-actions"><span className="topbar-date d-none d-sm-inline">Seguimiento de cuentas por cobrar</span><StockAlertBell /></div></header><div className="admin-content"><section className="admin-summary"><div><p className="eyebrow">CRÉDITOS</p><h2>{paidFilter === "pending" ? "Créditos pendientes" : "Historial de créditos pagados"}</h2><p>Controla los plazos de pago registrados al entregar los pedidos.</p></div><div className="summary-metric"><span>{credits.length}</span><small>{paidFilter === "pending" ? "Pendientes de pago" : "Pagados"}</small></div></section><section className="content-panel"><div className="panel-heading"><div><h2>Listado de créditos</h2><p>Consulta vencimientos y registra pagos recibidos.</p></div><span className="panel-count">{credits.length} registros</span></div><div className="credit-filters"><label htmlFor="credit-status">Vista</label><select id="credit-status" className="form-select" value={paidFilter} onChange={(event) => setPaidFilter(event.target.value)}><option value="pending">Pendientes</option><option value="paid">Historial pagados</option></select></div>{error && <div className="alert alert-danger mt-3 mb-0">{error}</div>}{loading ? <p className="mt-4 text-secondary">Cargando créditos...</p> : <div className="credit-table mt-4"><div className="credit-table-head"><span>Cliente</span><span>Pedido</span><span>Días crédito</span><span>Entrega</span><span>Días al vencimiento</span><span>Vencimiento</span><span>{paidFilter === "paid" ? "Fecha pago" : "Acciones"}</span></div>{credits.length ? credits.map((credit) => <article className="credit-row" key={credit.id}><div><strong>{customerName(credit)}</strong><small>{credit.cliente?.rut || credit.cliente?.celular || "Sin identificador"}</small></div><strong>#{credit.pedido?.id?.slice(0, 8).toUpperCase()}</strong><span>{credit.dias_credito}</span><span>{dateFormatter.format(new Date(credit.fecha_entrega))}</span><div>{renderDueDaysBadge(credit)}</div><span>{dateFormatter.format(new Date(credit.fecha_vencimiento))}</span>{paidFilter === "paid" ? <span>{credit.fecha_pago ? dateFormatter.format(new Date(credit.fecha_pago)) : "-"}</span> : <button className="btn btn-outline-primary btn-sm" type="button" onClick={() => { setPaymentDate(new Date().toISOString().slice(0, 10)); setSelectedCredit(credit); }}>Marcar pagado</button>}</article>) : <p className="history-filter-empty">No hay créditos {paidFilter === "pending" ? "pendientes" : "pagados"}.</p>}</div>}</section></div>{selectedCredit && <div className="modal-backdrop-custom"><section className="category-modal confirmation-modal" role="dialog" aria-modal="true" aria-labelledby="credit-payment-title"><header><div><p className="eyebrow">REGISTRAR PAGO</p><h2 id="credit-payment-title">¿Confirmar pago del crédito?</h2></div><button className="icon-button" type="button" onClick={() => setSelectedCredit(null)} aria-label="Cerrar confirmación"><X size={19} /></button></header><div className="modal-body-custom"><p>El crédito del pedido <strong>#{selectedCredit.pedido?.id?.slice(0, 8).toUpperCase()}</strong> quedará marcado como pagado.</p><label className="form-label" htmlFor="credit-payment-date">Fecha de pago</label><input id="credit-payment-date" className="form-control" type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} required /></div><footer><button className="btn btn-light" type="button" disabled={saving} onClick={() => setSelectedCredit(null)}>No</button><button className="btn btn-primary" type="button" disabled={saving || !paymentDate} onClick={confirmPayment}>{saving ? "Guardando..." : "Sí, marcar pagado"}</button></footer></section></div>}</>;
+  return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">COBRANZAS</p><h1>Créditos</h1></div><div className="topbar-actions"><span className="topbar-date d-none d-sm-inline">Seguimiento de cuentas por cobrar</span><StockAlertBell /></div></header><div className="admin-content"><section className="admin-summary"><div><p className="eyebrow">CRÉDITOS</p><h2>{paidFilter === "pending" ? "Créditos pendientes" : "Historial de créditos pagados"}</h2><p>Controla los plazos de pago registrados al entregar los pedidos.</p></div><div className="summary-metric"><span>{credits.length}</span><small>{paidFilter === "pending" ? "Pendientes de pago" : "Pagados"}</small></div></section><section className="content-panel view-loading-host"><div className="panel-heading"><div><h2>Listado de créditos</h2><p>Consulta vencimientos y registra pagos recibidos.</p></div><span className="panel-count">{credits.length} registros</span></div><div className="credit-filters"><label htmlFor="credit-status">Vista</label><select id="credit-status" className="form-select" value={paidFilter} onChange={(event) => setPaidFilter(event.target.value)}><option value="pending">Pendientes</option><option value="paid">Historial pagados</option></select></div>{error && <div className="alert alert-danger mt-3 mb-0">{error}</div>}<ViewLoading loading={loading} hasData={credits.length > 0} variant="table" title="Cargando créditos..." subtitle="Consultando cobranzas y vencimientos" />{(!loading || credits.length > 0) && <div className="credit-table mt-4"><div className="credit-table-head"><span>Cliente</span><span>Pedido</span><span>Días crédito</span><span>Entrega</span><span>Días al vencimiento</span><span>Vencimiento</span><span>{paidFilter === "paid" ? "Fecha pago" : "Acciones"}</span></div>{credits.length ? credits.map((credit) => <article className="credit-row" key={credit.id}><div><strong>{customerName(credit)}</strong><small>{credit.cliente?.rut || credit.cliente?.celular || "Sin identificador"}</small></div><strong>#{credit.pedido?.id?.slice(0, 8).toUpperCase()}</strong><span>{credit.dias_credito}</span><span>{dateFormatter.format(new Date(credit.fecha_entrega))}</span><div>{renderDueDaysBadge(credit)}</div><span>{dateFormatter.format(new Date(credit.fecha_vencimiento))}</span>{paidFilter === "paid" ? <span>{credit.fecha_pago ? dateFormatter.format(new Date(credit.fecha_pago)) : "-"}</span> : <button className="btn btn-outline-primary btn-sm" type="button" onClick={() => { setPaymentDate(new Date().toISOString().slice(0, 10)); setSelectedCredit(credit); }}>Marcar pagado</button>}</article>) : <p className="history-filter-empty">No hay créditos {paidFilter === "pending" ? "pendientes" : "pagados"}.</p>}</div>}</section></div>{selectedCredit && <div className="modal-backdrop-custom"><section className="category-modal confirmation-modal" role="dialog" aria-modal="true" aria-labelledby="credit-payment-title"><header><div><p className="eyebrow">REGISTRAR PAGO</p><h2 id="credit-payment-title">¿Confirmar pago del crédito?</h2></div><button className="icon-button" type="button" onClick={() => setSelectedCredit(null)} aria-label="Cerrar confirmación"><X size={19} /></button></header><div className="modal-body-custom"><p>El crédito del pedido <strong>#{selectedCredit.pedido?.id?.slice(0, 8).toUpperCase()}</strong> quedará marcado como pagado.</p><label className="form-label" htmlFor="credit-payment-date">Fecha de pago</label><input id="credit-payment-date" className="form-control" type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} required /></div><footer><button className="btn btn-light" type="button" disabled={saving} onClick={() => setSelectedCredit(null)}>No</button><button className="btn btn-primary" type="button" disabled={saving || !paymentDate} onClick={confirmPayment}>{saving ? "Guardando..." : "Sí, marcar pagado"}</button></footer></section></div>}</>;
 }
 
 function AdminSalesDashboard() {
   const today = new Date().toISOString().slice(0, 10);
   const monthStart = `${today.slice(0, 7)}-01`;
-  const [orders, setOrders] = useState([]);
+  const [resumen, setResumen] = useState(null);
   const [filters, setFilters] = useState({ desde: monthStart, hasta: today });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    api.get("/pedidos").then(({ data }) => setOrders(data)).catch((requestError) => setError(requestError.response?.data?.detail ?? "No fue posible cargar los indicadores.")).finally(() => setLoading(false));
-  }, []);
+    let active = true;
+    setLoading(true);
+    setError("");
+    api
+      .get("/admin/dashboard/resumen", {
+        params: {
+          desde: filters.desde || undefined,
+          hasta: filters.hasta || undefined,
+        },
+      })
+      .then(({ data }) => {
+        if (active) setResumen(data);
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.response?.data?.detail ?? "No fue posible cargar los indicadores.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [filters.desde, filters.hasta]);
 
-  const getOrderState = (order) => (typeof order.estado === "string" ? order.estado : order.estado?.nombre || "");
+  const totalSales = Number(resumen?.ventas_totales || 0);
+  const orderCount = Number(resumen?.cantidad_pedidos || 0);
+  const totalUnits = Number(resumen?.unidades_vendidas || 0);
+  const customerRanking = resumen?.ranking_clientes || [];
+  const productRanking = resumen?.ranking_productos || [];
+  const maxCustomerTotal = Number(customerRanking[0]?.total || 1);
+  const maxProductUnits = Number(productRanking[0]?.units || 1);
 
-  const salesOrders = orders.filter((order) => {
-    const createdAt = order.created_at ? new Date(order.created_at) : null;
-    const from = filters.desde ? new Date(`${filters.desde}T00:00:00`) : null;
-    const to = filters.hasta ? new Date(`${filters.hasta}T23:59:59.999`) : null;
-    return getOrderState(order) !== "Cancelado" && (!from || (createdAt && createdAt >= from)) && (!to || (createdAt && createdAt <= to));
-  });
-  const totalSales = salesOrders.reduce((total, order) => total + Number(order.total || 0), 0);
-  const totalUnits = salesOrders.reduce((total, order) => total + (order.detalles || []).reduce((sum, line) => sum + (line.cantidad || 0), 0), 0);
-  const customerRanking = Object.values(salesOrders.reduce((ranking, order) => {
-    const id = order.cliente?.id || order.cliente_id || "unknown";
-    const name = order.cliente?.nombre || order.cliente?.rut || order.cliente?.celular || "Cliente";
-    ranking[id] ??= { id, name, orders: 0, total: 0 };
-    ranking[id].orders += 1;
-    ranking[id].total += Number(order.total || 0);
-    return ranking;
-  }, {})).sort((first, second) => second.total - first.total).slice(0, 10);
-  const productRanking = Object.values(salesOrders.reduce((ranking, order) => {
-    (order.detalles || []).forEach((line) => {
-      ranking[line.producto_id] ??= { id: line.producto_id, name: line.nombre_producto, units: 0, total: 0 };
-      ranking[line.producto_id].units += (line.cantidad || 0);
-      ranking[line.producto_id].total += Number(line.subtotal || 0);
-    });
-    return ranking;
-  }, {})).sort((first, second) => second.units - first.units || second.total - first.total).slice(0, 10);
-  const maxCustomerTotal = customerRanking[0]?.total ?? 1;
-  const maxProductUnits = productRanking[0]?.units ?? 1;
-
-  return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">ANALÍTICA</p><h1>Dashboard</h1></div><div className="topbar-actions"><span className="topbar-date d-none d-sm-inline">Resumen comercial</span><StockAlertBell /></div></header><div className="admin-content dashboard-content"><section className="dashboard-hero"><div><p className="eyebrow">VENTAS</p><h2>Visión comercial</h2><p>Ventas y comportamiento de compra durante el periodo seleccionado.</p></div><div className="dashboard-date-filters"><label>Desde<input className="form-control" type="date" value={filters.desde} max={filters.hasta || undefined} onChange={(event) => setFilters((current) => ({ ...current, desde: event.target.value }))} /></label><label>Hasta<input className="form-control" type="date" value={filters.hasta} min={filters.desde || undefined} max={today} onChange={(event) => setFilters((current) => ({ ...current, hasta: event.target.value }))} /></label></div></section>{error && <div className="alert alert-danger">{error}</div>}{loading ? <p className="text-secondary">Cargando indicadores...</p> : <><section className="dashboard-metrics"><article><span>VENTAS TOTALES</span><strong>{money.format(totalSales)}</strong><small>{salesOrders.length} pedidos no cancelados</small></article><article><span>CLIENTE PRINCIPAL</span><strong>{customerRanking[0]?.name || "Sin compras"}</strong><small>{customerRanking[0] ? money.format(customerRanking[0].total) : "-"}</small></article><article><span>PRODUCTO LÍDER</span><strong>{productRanking[0]?.name || "Sin ventas"}</strong><small>{productRanking[0] ? `${productRanking[0].units} unidades vendidas` : "-"}</small></article><article><span>UNIDADES VENDIDAS</span><strong>{totalUnits}</strong><small>En el periodo seleccionado</small></article></section><section className="dashboard-grid"><section className="content-panel dashboard-ranking"><div className="panel-heading"><div><h2>Clientes con más compras</h2><p>Ordenados de mayor a menor monto comprado.</p></div><span className="panel-count">{customerRanking.length} clientes</span></div>{customerRanking.length ? <ol className="ranking-list">{customerRanking.map((customer, index) => <li key={customer.id}><span className="ranking-position">{index + 1}</span><div className="ranking-main"><strong>{customer.name}</strong><small>{customer.orders} pedido{customer.orders === 1 ? "" : "s"}</small><i><b style={{ width: `${(customer.total / maxCustomerTotal) * 100}%` }} /></i></div><strong className="ranking-value">{money.format(customer.total)}</strong></li>)}</ol> : <p className="history-filter-empty">No hay compras en el periodo seleccionado.</p>}</section><section className="content-panel dashboard-ranking"><div className="panel-heading"><div><h2>Productos más vendidos</h2><p>Ordenados por cantidad de unidades vendidas.</p></div><span className="panel-count">{productRanking.length} productos</span></div>{productRanking.length ? <ol className="ranking-list">{productRanking.map((product, index) => <li key={product.id}><span className="ranking-position">{index + 1}</span><div className="ranking-main"><strong>{product.name}</strong><small>{product.units} unidades · {money.format(product.total)}</small><i><b style={{ width: `${(product.units / maxProductUnits) * 100}%` }} /></i></div><strong className="ranking-value">{product.units}</strong></li>)}</ol> : <p className="history-filter-empty">No hay ventas de productos en el periodo seleccionado.</p>}</section></section></>}</div></>;
+  return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">ANALÍTICA</p><h1>Dashboard</h1></div><div className="topbar-actions"><span className="topbar-date d-none d-sm-inline">Resumen comercial</span><StockAlertBell /></div></header><div className="admin-content dashboard-content"><section className="dashboard-hero"><div><p className="eyebrow">VENTAS</p><h2>Visión comercial</h2><p>Ventas y comportamiento de compra durante el periodo seleccionado.</p></div><div className="dashboard-date-filters"><label>Desde<input className="form-control" type="date" value={filters.desde} max={filters.hasta || undefined} onChange={(event) => setFilters((current) => ({ ...current, desde: event.target.value }))} /></label><label>Hasta<input className="form-control" type="date" value={filters.hasta} min={filters.desde || undefined} max={today} onChange={(event) => setFilters((current) => ({ ...current, hasta: event.target.value }))} /></label></div></section>{error && <div className="alert alert-danger">{error}</div>}<div className="view-loading-host"><ViewLoading loading={loading} hasData={Boolean(resumen)} variant="dashboard" title="Calculando indicadores..." subtitle="Consolidando ventas y rankings desde la base de datos" />{resumen && <><section className="dashboard-metrics"><article><span>VENTAS TOTALES</span><strong>{money.format(totalSales)}</strong><small>{orderCount} pedidos no cancelados</small></article><article><span>CLIENTE PRINCIPAL</span><strong>{customerRanking[0]?.name || "Sin compras"}</strong><small>{customerRanking[0] ? money.format(Number(customerRanking[0].total || 0)) : "-"}</small></article><article><span>PRODUCTO LÍDER</span><strong>{productRanking[0]?.name || "Sin ventas"}</strong><small>{productRanking[0] ? `${productRanking[0].units} unidades vendidas` : "-"}</small></article><article><span>UNIDADES VENDIDAS</span><strong>{totalUnits}</strong><small>En el periodo seleccionado</small></article></section><section className="dashboard-grid"><section className="content-panel dashboard-ranking"><div className="panel-heading"><div><h2>Clientes con más compras</h2><p>Ordenados de mayor a menor monto comprado.</p></div><span className="panel-count">{customerRanking.length} clientes</span></div>{customerRanking.length ? <ol className="ranking-list">{customerRanking.map((customer, index) => <li key={customer.id}><span className="ranking-position">{index + 1}</span><div className="ranking-main"><strong>{customer.name}</strong><small>{customer.orders} pedido{customer.orders === 1 ? "" : "s"}</small><i><b style={{ width: `${(Number(customer.total || 0) / maxCustomerTotal) * 100}%` }} /></i></div><strong className="ranking-value">{money.format(Number(customer.total || 0))}</strong></li>)}</ol> : <p className="history-filter-empty">No hay compras en el periodo seleccionado.</p>}</section><section className="content-panel dashboard-ranking"><div className="panel-heading"><div><h2>Productos más vendidos</h2><p>Ordenados por cantidad de unidades vendidas.</p></div><span className="panel-count">{productRanking.length} productos</span></div>{productRanking.length ? <ol className="ranking-list">{productRanking.map((product, index) => <li key={product.id}><span className="ranking-position">{index + 1}</span><div className="ranking-main"><strong>{product.name}</strong><small>{product.units} unidades · {money.format(Number(product.total || 0))}</small><i><b style={{ width: `${(Number(product.units || 0) / maxProductUnits) * 100}%` }} /></i></div><strong className="ranking-value">{product.units}</strong></li>)}</ol> : <p className="history-filter-empty">No hay ventas de productos en el periodo seleccionado.</p>}</section></section></>}</div></div></>;
 }
 
 function AdminDashboard({ onLogout, onStartVendorSale, initialSection }) {
@@ -4290,6 +4291,7 @@ function StockNoticeModal({ product, customer, onClose, onConfirm }) {
 
 function Shop({ customer, onLogout, onProfileUpdated, vendorSession, onExitVendorMode }) {
   const [products, setProducts] = useState([]);
+  const [loadingProducts, setLoadingProducts] = useState(true);
   const [totalProducts, setTotalProducts] = useState(0);
   const [categories, setCategories] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState("");
@@ -4464,14 +4466,7 @@ function Shop({ customer, onLogout, onProfileUpdated, vendorSession, onExitVendo
   const prevPage = useRef(page);
 
   async function loadProducts() {
-    const shouldShowGlobalModal =
-      isInitialShopLoad.current ||
-      prevCategory.current !== selectedCategory ||
-      prevPage.current !== page;
-
-    if (shouldShowGlobalModal) {
-      loadingService.show("Cargando....");
-    }
+    setLoadingProducts(true);
     try {
       const { data } = await api.get("/productos", { params: { category_id: selectedCategory || undefined, search: query || undefined, customer_id: customer.id, page, page_size: PAGE_SIZE } });
       setProducts(data.items);
@@ -4479,9 +4474,7 @@ function Shop({ customer, onLogout, onProfileUpdated, vendorSession, onExitVendo
     } catch {
       setError("No fue posible cargar los productos.");
     } finally {
-      if (shouldShowGlobalModal) {
-        loadingService.hide();
-      }
+      setLoadingProducts(false);
       isInitialShopLoad.current = false;
       prevCategory.current = selectedCategory;
       prevPage.current = page;
@@ -5267,7 +5260,7 @@ function Shop({ customer, onLogout, onProfileUpdated, vendorSession, onExitVendo
                 </button>
               </div>
               <div className="catalog-full-layout">
-                <section className="catalog-products-full">
+                <section className="catalog-products-full view-loading-host">
                   <div className="row g-2 align-items-center mb-3">
                     <div className="col-12 col-md-5 col-lg-4">
                       <select
@@ -5319,6 +5312,7 @@ function Shop({ customer, onLogout, onProfileUpdated, vendorSession, onExitVendo
                     </div>
                   </div>
 
+                  <ViewLoading loading={loadingProducts} hasData={products.length > 0} variant="cards" title="Cargando catálogo..." subtitle="Obteniendo productos y precios actualizados" />
                   <div className="product-grid">
                     {products.map((product) => {
                       const isOutOfStock = Number(product.cantidad) <= 0;

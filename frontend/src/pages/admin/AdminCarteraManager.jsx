@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Briefcase,
   Check,
@@ -20,6 +20,7 @@ import {
 import Swal from "sweetalert2";
 import { api } from "../../services/api";
 import StockAlertBell from "../../components/admin/StockAlertBell";
+import ViewLoading from "../../components/ViewLoading";
 
 const money = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
 
@@ -70,17 +71,20 @@ export default function AdminCarteraManager() {
     }
   }
 
-  useEffect(() => {
-    loadCartera();
-  }, [selectedVendedorId, selectedEstado]);
+  const prevSearchRef = useRef(search);
 
-  // Manejo de búsqueda con pequeño debounce
   useEffect(() => {
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+    if (!searchChanged) {
+      loadCartera();
+      return undefined;
+    }
     const timer = setTimeout(() => {
       loadCartera();
     }, 250);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [selectedVendedorId, selectedEstado, search]);
 
   const hasActiveFilters =
     Boolean(selectedVendedorId) || selectedEstado !== "todos" || Boolean(search.trim());
@@ -382,7 +386,7 @@ export default function AdminCarteraManager() {
         )}
 
         {/* Tabla principal de Cartera */}
-        <section className="content-panel mb-4">
+        <section className="content-panel view-loading-host mb-4">
           <div className="panel-heading">
             <div>
               <h2>Listado de Cartera de Clientes</h2>
@@ -390,6 +394,14 @@ export default function AdminCarteraManager() {
             </div>
             <span className="panel-count">{data.items.length} clientes listados</span>
           </div>
+
+          <ViewLoading
+            loading={loading}
+            hasData={data.items.length > 0}
+            variant="table"
+            title="Cargando cartera..."
+            subtitle="Obteniendo clientes y vendedores asignados"
+          />
 
           <div className="table-responsive">
             <table className="table align-middle">
@@ -413,14 +425,7 @@ export default function AdminCarteraManager() {
                 </tr>
               </thead>
               <tbody>
-                {loading ? (
-                  <tr>
-                    <td colSpan={7} className="text-center py-5 text-muted">
-                      <div className="spinner-border spinner-border-sm me-2" role="status" />
-                      Cargando cartera de clientes...
-                    </td>
-                  </tr>
-                ) : data.items.length === 0 ? (
+                {!loading && data.items.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="text-center py-5 text-muted">
                       <div className="mb-2">

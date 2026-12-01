@@ -20,7 +20,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from fastapi import HTTPException
 from app.core.config import get_settings
@@ -1175,13 +1175,15 @@ def _background_notification_runner(order_id: UUID, tipo: str = "NUEVO_PEDIDO") 
     try:
         from app.core.database import SessionLocal
 
-        from app.models.entities import DetallePedido
+        from app.models.entities import DetallePedido, Producto
 
         with SessionLocal() as session:
             order = session.scalar(
                 select(Pedido)
                 .options(
-                    selectinload(Pedido.detalles).selectinload(DetallePedido.producto),
+                    selectinload(Pedido.detalles)
+                    .selectinload(DetallePedido.producto)
+                    .load_only(Producto.id, Producto.afecto),
                     selectinload(Pedido.estado),
                     selectinload(Pedido.cliente),
                     selectinload(Pedido.direccion),
