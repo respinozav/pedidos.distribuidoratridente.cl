@@ -26,6 +26,7 @@ import {
   getWhatsAppStatus,
   getWhatsAppQR,
   disconnectWhatsApp,
+  restartWhatsApp,
   sendTestEmail,
 } from "../../services/settingsService";
 
@@ -47,17 +48,18 @@ function WhatsAppConnector({ onStatusUpdate }) {
     try {
       const data = await getWhatsAppStatus();
       const instance = data?.instance || {};
-      const state = instance.state || data?.state || "DISCONNECTED";
+      const rawState = String(instance.state || data?.state || "DISCONNECTED");
+      const normState = rawState.toLowerCase();
       setInstanceInfo(instance);
       if (onStatusUpdate) onStatusUpdate(instance);
 
-      if (state === "open" || state === "CONNECTED" || state === "connecting") {
-        setStatus(state === "open" ? "CONNECTED" : state);
-        if (state === "open" || state === "CONNECTED") {
-          setQrBase64(null);
-          if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-        }
-      } else if (state === "ERROR_API_DOWN") {
+      if (normState === "open" || normState === "connected") {
+        setStatus("CONNECTED");
+        setQrBase64(null);
+        if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+      } else if (normState === "connecting") {
+        setStatus("CONNECTING");
+      } else if (rawState === "ERROR_API_DOWN") {
         setStatus("ERROR_API_DOWN");
       } else {
         setStatus("DISCONNECTED");
@@ -210,7 +212,11 @@ function WhatsAppConnector({ onStatusUpdate }) {
                 <div className="d-flex align-items-center gap-2 mt-1">
                   <Smartphone size={16} className="text-secondary" />
                   <strong className="font-monospace">
-                    {instanceInfo.phone_number ? `+${instanceInfo.phone_number}` : "Configurado en móvil"}
+                    {instanceInfo.phone_number
+                      ? instanceInfo.phone_number.startsWith("+")
+                        ? instanceInfo.phone_number
+                        : `+${instanceInfo.phone_number}`
+                      : "Configurado en móvil"}
                   </strong>
                 </div>
               </div>
@@ -250,15 +256,81 @@ function WhatsAppConnector({ onStatusUpdate }) {
     );
   }
 
+  const handleRestart = async () => {
+    setLoadingAction(true);
+    try {
+      await restartWhatsApp();
+      await new Promise((r) => setTimeout(r, 1500));
+      await checkStatus();
+    } catch (err) {
+      const detail = err.response?.data?.detail || "No se pudo reiniciar la instancia de WhatsApp.";
+      Swal.fire("Error", detail, "error");
+    } finally {
+      setLoadingAction(false);
+    }
+  };
+
   return (
-    <div className="text-center py-4">
-      <div className="mb-3">
-        <Smartphone size={40} className="text-muted mx-auto" />
-      </div>
-      <h5 className="fw-bold mb-2">Vincular WhatsApp de la Empresa</h5>
-      <p className="text-muted small mx-auto mb-4" style={{ maxWidth: "460px" }}>
-        Genera un código QR y escanéalo desde la app de WhatsApp de tu teléfono en <strong>Dispositivos vinculados &gt; Vincular un dispositivo</strong>.
-      </p>
+    <div className="py-3">
+      {status !== "QR_READY" && (
+        <div
+          className={`d-flex align-items-center justify-content-between gap-3 p-3 rounded-3 mb-4 border ${
+            status === "CONNECTING"
+              ? "bg-warning-subtle border-warning-subtle"
+              : "bg-danger-subtle border-danger-subtle"
+          }`}
+        >
+          <div className="d-flex align-items-center gap-3">
+            <div
+              className={`rounded-circle p-2 d-flex align-items-center justify-content-center text-white ${
+                status === "CONNECTING" ? "bg-warning" : "bg-danger"
+              }`}
+              style={{ width: "44px", height: "44px", flexShrink: 0 }}
+            >
+              <AlertCircle size={22} />
+            </div>
+            <div>
+              <div className="d-flex align-items-center gap-2">
+                <h6 className={`mb-0 fw-bold ${status === "CONNECTING" ? "text-warning-emphasis" : "text-danger"}`}>
+                  {status === "CONNECTING" ? "Reconectando Instancia..." : "WhatsApp No Conectado"}
+                </h6>
+                <span
+                  className={`badge ${
+                    status === "CONNECTING"
+                      ? "bg-warning text-dark"
+                      : "bg-danger text-white"
+                  }`}
+                >
+                  {status === "CONNECTING" ? "Conectando" : "Desconectado"}
+                </span>
+              </div>
+              <p className="text-muted mb-0 small">
+                {status === "CONNECTING"
+                  ? "La sesión está intentando restablecer la conexión con WhatsApp."
+                  : "La sesión se cerró o fue desvinculada. Intenta reconectar o escanea un nuevo código QR."}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1 flex-shrink-0 bg-white"
+            onClick={checkStatus}
+            disabled={loadingAction}
+          >
+            <RefreshCw size={14} />
+            <span>Verificar</span>
+          </button>
+        </div>
+      )}
+
+      <div className="text-center py-2">
+        <div className="mb-3">
+          <Smartphone size={36} className="text-muted mx-auto" />
+        </div>
+        <h5 className="fw-bold mb-2">Vincular WhatsApp de la Empresa</h5>
+        <p className="text-muted small mx-auto mb-4" style={{ maxWidth: "460px" }}>
+          Genera un código QR y escanéalo desde la app de WhatsApp de tu teléfono en <strong>Dispositivos vinculados &gt; Vincular un dispositivo</strong>.
+        </p>
 
       {status === "QR_READY" && qrBase64 ? (
         <div className="d-flex flex-column align-items-center my-3">
@@ -299,7 +371,7 @@ function WhatsAppConnector({ onStatusUpdate }) {
           </div>
         </div>
       ) : (
-        <div>
+        <div className="d-flex flex-wrap justify-content-center gap-2">
           <button
             type="button"
             className="btn btn-success d-inline-flex align-items-center gap-2 px-4 py-2"
@@ -310,7 +382,7 @@ function WhatsAppConnector({ onStatusUpdate }) {
             {loadingAction ? (
               <>
                 <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-                <span>Generando código QR...</span>
+                <span>Procesando...</span>
               </>
             ) : (
               <>
@@ -319,8 +391,19 @@ function WhatsAppConnector({ onStatusUpdate }) {
               </>
             )}
           </button>
+          <button
+            type="button"
+            className="btn btn-outline-primary d-inline-flex align-items-center gap-2 px-3 py-2"
+            onClick={handleRestart}
+            disabled={loadingAction}
+            style={{ fontWeight: 600, fontSize: "0.9rem" }}
+          >
+            <RefreshCw size={16} />
+            <span>Reconectar Instancia</span>
+          </button>
         </div>
       )}
+      </div>
     </div>
   );
 }

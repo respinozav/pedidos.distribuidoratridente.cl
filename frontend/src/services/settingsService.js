@@ -27,6 +27,11 @@ export const disconnectWhatsApp = async () => {
   return response.data;
 };
 
+export const restartWhatsApp = async () => {
+  const response = await api.post("/whatsapp/restart");
+  return response.data;
+};
+
 export const sendTestEmail = async (data) => {
   const response = await api.post(`${API_URL}/test-email`, data);
   return response.data;
