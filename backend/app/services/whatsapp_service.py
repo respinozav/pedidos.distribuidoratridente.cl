@@ -408,25 +408,37 @@ class WhatsAppService:
                 if qr_code:
                     return {"qr_code": qr_code, "state": "QR_READY"}
 
-                response = await client.get(
-                    f"{self.base_url}/instance/connect/{self.instance_name}",
-                    headers=self.headers,
+                # Baileys puede tardar 1-3s tras crear la instancia en emitir el primer QR; reintentar brevemente
+                last_data: dict[str, Any] = {}
+                last_status = 500
+                for attempt in range(4):
+                    if attempt > 0:
+                        await asyncio.sleep(1.0)
+                    response = await client.get(
+                        f"{self.base_url}/instance/connect/{self.instance_name}",
+                        headers=self.headers,
+                    )
+                    last_status = response.status_code
+                    if response.status_code in (200, 201):
+                        data = response.json()
+                        last_data = data if isinstance(data, dict) else {}
+                        qr_code = self._extract_qr_from_payload(last_data)
+                        if qr_code:
+                            return {"qr_code": qr_code, "state": "QR_READY"}
+                        state_hint = str(
+                            last_data.get("instance", {}).get("state") or last_data.get("state") or ""
+                        ).lower()
+                        if state_hint in _OPEN_STATES:
+                            return {"qr_code": None, "state": "open"}
+
+                # Si no se obtuvo QR y no habíamos forzado recreación limpia, forzar una vez
+                if not force_new:
+                    return await self.create_and_get_qr(force_new=True)
+
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Evolution API no devolvió código QR (status={last_status}, resp={last_data}). Intenta nuevamente.",
                 )
-
-                if response.status_code in (200, 201):
-                    data = response.json()
-                    qr_code = self._extract_qr_from_payload(data)
-                    # Si no devolvió QR porque la instancia quedó pegada en estado fantasma y aún no forzamos recreación:
-                    if not qr_code and not force_new:
-                        state_hint = str(data.get("instance", {}).get("state") or data.get("state") or "").lower()
-                        if state_hint not in _OPEN_STATES:
-                            return await self.create_and_get_qr(force_new=True)
-                    return {
-                        "qr_code": qr_code,
-                        "state": "QR_READY" if qr_code else data.get("instance", {}).get("state", "CONNECTED"),
-                    }
-
-                raise HTTPException(status_code=500, detail="No se pudo generar el QR de WhatsApp")
             except HTTPException:
                 raise
             except Exception as e:
