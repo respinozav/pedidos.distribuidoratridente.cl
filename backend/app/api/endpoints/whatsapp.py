@@ -16,6 +16,11 @@ async def get_whatsapp_qr(_: SuperAdminUser):
     return await ws_service.create_and_get_qr()
 
 
+@router.post("/restart")
+async def restart_whatsapp(_: SuperAdminUser):
+    return await ws_service.restart_instance()
+
+
 @router.post("/logout")
 @router.delete("/logout")
 async def logout_whatsapp(_: SuperAdminUser):
