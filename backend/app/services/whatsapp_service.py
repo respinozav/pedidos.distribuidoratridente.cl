@@ -1,10 +1,44 @@
 import base64
 import logging
+import time
+from typing import Any
+
 import httpx
 from fastapi import HTTPException
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+_OPEN_STATES = {"open", "connected"}
+_CLOSED_STATES = {"close", "closed", "disconnected", "connecting"}
+
+
+def _extract_api_error(data: Any, fallback: str = "") -> str:
+    """Extrae un mensaje de error legible desde respuestas de Evolution API."""
+    if isinstance(data, dict):
+        resp = data.get("response")
+        if isinstance(resp, dict):
+            msg = resp.get("message") or resp.get("error")
+            if isinstance(msg, list):
+                return "; ".join(str(m) for m in msg if m)
+            if msg:
+                return str(msg)
+        msg = data.get("message") or data.get("error") or data.get("text")
+        if isinstance(msg, list):
+            return "; ".join(str(m) for m in msg if m)
+        if msg:
+            return str(msg)
+    return fallback or str(data)
+
+
+def _is_connection_closed(status_code: int, data: Any) -> bool:
+    """Detecta si Evolution API falló porque el WebSocket de Baileys está cerrado."""
+    text = _extract_api_error(data, str(data)).lower()
+    if "connection closed" in text or "connection was lost" in text or "not connected" in text:
+        return True
+    if status_code >= 500 and "closed" in text:
+        return True
+    return False
 
 
 def format_whatsapp_phone(phone: str) -> str:
@@ -36,33 +70,40 @@ class WhatsAppService:
         async with httpx.AsyncClient(timeout=10.0) as client:
             try:
                 state = "DISCONNECTED"
+                has_live_state = False
+                api_reachable = False
                 profile_name = None
                 owner_number = None
                 profile_pic_url = None
 
-                # 1. Consultar estado de conexión
+                # 1. Consultar estado de conexión en tiempo real (fuente de verdad del socket Baileys)
                 try:
                     response = await client.get(
                         f"{self.base_url}/instance/connectionState/{self.instance_name}",
                         headers=self.headers,
                     )
+                    api_reachable = True
                     if response.status_code == 200:
                         state_data = response.json()
-                        state = (
+                        raw_state = (
                             state_data.get("instance", {}).get("state")
                             or state_data.get("state")
-                            or "DISCONNECTED"
-                        )
+                            or ""
+                        ).strip()
+                        if raw_state:
+                            state = raw_state
+                            has_live_state = True
                 except Exception:
                     pass
 
-                # 2. Consultar fetchInstances para obtener perfil, número y estado complementario
+                # 2. Consultar fetchInstances para obtener perfil y número (y estado solo si connectionState no respondió)
                 try:
                     inst_resp = await client.get(
                         f"{self.base_url}/instance/fetchInstances",
                         params={"instanceName": self.instance_name},
                         headers=self.headers,
                     )
+                    api_reachable = True
                     if inst_resp.status_code == 200:
                         data = inst_resp.json()
                         instances = data if isinstance(data, list) else data.get("instances", [])
@@ -75,23 +116,39 @@ class WhatsAppService:
                                 target.get("connectionStatus")
                                 or target.get("status")
                                 or target.get("state")
-                            )
-                            if fetch_status and (state == "DISCONNECTED" or fetch_status in ("open", "CONNECTED")):
+                                or ""
+                            ).strip()
+                            if not has_live_state and fetch_status:
                                 state = fetch_status
 
                             owner_jid = target.get("ownerJid") or target.get("owner") or target.get("wuid") or ""
                             raw_phone = owner_jid.split("@")[0] if "@" in owner_jid else owner_jid
-                            if raw_phone:
-                                owner_number = f"+{raw_phone}" if not raw_phone.startswith("+") else raw_phone
+                            clean_raw_phone = raw_phone.lstrip("+").strip()
+                            if clean_raw_phone:
+                                owner_number = f"+{clean_raw_phone}"
                             profile_name = target.get("profileName") or target.get("name")
                             profile_pic_url = target.get("profilePicUrl")
                 except Exception:
                     pass
 
+                if not api_reachable:
+                    logger.warning("No se pudo conectar a Evolution API en %s", self.base_url)
+                    return {"instance": {"state": "ERROR_API_DOWN"}}
+
+                # Normalizar estados cerrados para que el frontend siempre muestre desconectado con claridad
+                normalized_state = state.lower()
+                if normalized_state in _OPEN_STATES:
+                    final_state = "open"
+                elif normalized_state == "connecting":
+                    final_state = "connecting"
+                else:
+                    final_state = "DISCONNECTED"
+
                 return {
                     "instance": {
                         "instanceName": self.instance_name,
-                        "state": state,
+                        "state": final_state,
+                        "raw_state": state,
                         "phone_number": owner_number,
                         "profile_name": profile_name,
                         "profile_pic_url": profile_pic_url,
@@ -111,10 +168,13 @@ class WhatsAppService:
                 )
                 if response.status_code == 200:
                     data = response.json()
-                    state = data.get("instance", {}).get("state") or data.get("state") or ""
-                    if state.lower() in ("open", "connected"):
+                    state = (data.get("instance", {}).get("state") or data.get("state") or "").strip()
+                    if state.lower() in _OPEN_STATES:
                         return data
-                # Fallback: consultar fetchInstances
+                    if state.lower() in _CLOSED_STATES:
+                        # connectionState refleja el socket en tiempo real; no sobreescribir con caché de fetchInstances
+                        return {"instance": {"state": state, "instanceName": self.instance_name}}
+                # Fallback: consultar fetchInstances solo si connectionState no dio un estado explícito
                 fetch_resp = client.get(
                     f"{self.base_url}/instance/fetchInstances",
                     params={"instanceName": self.instance_name},
@@ -129,24 +189,103 @@ class WhatsAppService:
                     )
                     if target:
                         fetch_status = target.get("connectionStatus") or target.get("status") or target.get("state") or ""
-                        if fetch_status.lower() in ("open", "connected"):
+                        if fetch_status.lower() in _OPEN_STATES:
                             return {"instance": {"state": "open", "instanceName": self.instance_name}}
                 return {"instance": {"state": "DISCONNECTED"}}
             except Exception:
                 logger.warning("No se pudo conectar a Evolution API en %s", self.base_url)
                 return {"instance": {"state": "ERROR_API_DOWN"}}
 
+    def reconnect_instance_sync(self, wait_seconds: float = 2.5) -> bool:
+        """Intenta reiniciar/reconectar una instancia caída en Evolution API y espera brevemente a que abra."""
+        logger.info("Intentando reconectar instancia WhatsApp '%s' en Evolution API...", self.instance_name)
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                restarted = False
+                for method, url in (
+                    ("PUT", f"{self.base_url}/instance/restart/{self.instance_name}"),
+                    ("POST", f"{self.base_url}/instance/restart/{self.instance_name}"),
+                ):
+                    try:
+                        resp = client.request(method, url, headers=self.headers)
+                        if resp.status_code in (200, 201):
+                            restarted = True
+                            break
+                    except Exception:
+                        continue
+
+                if not restarted:
+                    try:
+                        client.get(
+                            f"{self.base_url}/instance/connect/{self.instance_name}",
+                            headers=self.headers,
+                        )
+                    except Exception:
+                        pass
+
+                deadline = time.monotonic() + max(0.5, wait_seconds)
+                while time.monotonic() < deadline:
+                    time.sleep(0.8)
+                    try:
+                        st_resp = client.get(
+                            f"{self.base_url}/instance/connectionState/{self.instance_name}",
+                            headers=self.headers,
+                        )
+                        if st_resp.status_code == 200:
+                            st_data = st_resp.json()
+                            state = (st_data.get("instance", {}).get("state") or st_data.get("state") or "").lower()
+                            if state in _OPEN_STATES:
+                                logger.info("Instancia WhatsApp '%s' reconectada correctamente.", self.instance_name)
+                                return True
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.warning("Fallo al intentar reconectar instancia '%s': %s", self.instance_name, e)
+        logger.warning("No se pudo recuperar automáticamente la conexión de WhatsApp '%s'.", self.instance_name)
+        return False
+
+    async def restart_instance(self) -> dict:
+        """Reinicia la instancia de WhatsApp en Evolution API de forma asíncrona."""
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            try:
+                response = None
+                for method in ("PUT", "POST"):
+                    resp = await client.request(
+                        method,
+                        f"{self.base_url}/instance/restart/{self.instance_name}",
+                        headers=self.headers,
+                    )
+                    response = resp
+                    if resp.status_code in (200, 201):
+                        break
+                if response is not None and response.status_code in (200, 201):
+                    return {
+                        "status": "SUCCESS",
+                        "message": "Instancia de WhatsApp reiniciada correctamente",
+                        "code": response.status_code,
+                    }
+                detail = response.text if response is not None else "Sin respuesta de Evolution API"
+                raise HTTPException(status_code=502, detail=f"No se pudo reiniciar la instancia: {detail}")
+            except HTTPException:
+                raise
+            except Exception as e:
+                logger.exception("Error al reiniciar instancia en Evolution API")
+                raise HTTPException(status_code=503, detail=f"Evolution API no disponible ({str(e)})")
 
     def is_connected_sync(self) -> bool:
-        """Indica si WhatsApp está realmente vinculado y listo para enviar mensajes."""
+        """Indica si WhatsApp está realmente vinculado; intenta reconectar una vez si el socket está cerrado."""
         try:
             state_data = self.get_instance_state_sync()
             state = (
                 state_data.get("instance", {}).get("state")
                 or state_data.get("state")
                 or ""
-            )
-            return state.lower() in ("open", "connected")
+            ).lower()
+            if state in _OPEN_STATES:
+                return True
+            if state in _CLOSED_STATES:
+                return self.reconnect_instance_sync()
+            return False
         except Exception:
             return False
 
@@ -209,8 +348,21 @@ class WhatsAppService:
                 logger.exception("Error al comunicarse con Evolution API")
                 raise HTTPException(status_code=503, detail=f"Evolution API no disponible ({str(e)})")
 
-    def send_message_sync(self, phone: str, text: str) -> dict:
-        """Envía un mensaje de texto síncrono con manejo de timeout."""
+    def _connection_closed_error(self, raw_error: Any, http_status: int = 500) -> dict:
+        return {
+            "status": "ERROR",
+            "http_status": http_status,
+            "code": "WHATSAPP_CONNECTION_CLOSED",
+            "message": (
+                "Sesión de WhatsApp desconectada (Connection Closed). "
+                "El sistema intentó reconectar automáticamente sin éxito; "
+                "revisa o vuelve a escanear el código QR en Configuración > WhatsApp."
+            ),
+            "raw_error": raw_error,
+        }
+
+    def send_message_sync(self, phone: str, text: str, _retry_on_closed: bool = True) -> dict:
+        """Envía un mensaje de texto síncrono con reconexión automática ante Connection Closed."""
         clean_phone = format_whatsapp_phone(phone)
         if not clean_phone:
             return {"status": "ERROR", "message": "Número telefónico inválido"}
@@ -228,11 +380,25 @@ class WhatsAppService:
                 )
                 try:
                     data = response.json()
+                except Exception:
+                    data = {"status": response.status_code, "text": response.text}
+
+                if response.status_code in (200, 201):
                     logger.info("Resultado sendText WhatsApp (%s): %s", response.status_code, data)
                     return data
-                except Exception:
-                    logger.warning("Respuesta sendText WhatsApp (%s): %s", response.status_code, response.text)
-                    return {"status": response.status_code, "text": response.text}
+
+                logger.warning("Respuesta sendText WhatsApp (%s): %s", response.status_code, data)
+                if _is_connection_closed(response.status_code, data):
+                    if _retry_on_closed and self.reconnect_instance_sync():
+                        return self.send_message_sync(phone, text, _retry_on_closed=False)
+                    return self._connection_closed_error(data, http_status=response.status_code)
+
+                return {
+                    "status": "ERROR",
+                    "http_status": response.status_code,
+                    "message": _extract_api_error(data, f"Error HTTP {response.status_code} en Evolution API"),
+                    "raw_error": data,
+                }
         except httpx.TimeoutException as e:
             logger.warning("Timeout al enviar texto por WhatsApp a %s: %s", clean_phone, e)
             return {"status": "ERROR", "message": f"Tiempo de espera agotado al conectar con Evolution API (Timeout: {e})"}
@@ -240,14 +406,20 @@ class WhatsAppService:
             logger.warning("Error al enviar texto por WhatsApp a %s: %s", clean_phone, e)
             return {"status": "ERROR", "message": f"Error de red o conexión con Evolution API: {e}"}
 
-    def send_pdf_document_sync(self, phone: str, pdf_bytes: bytes, filename: str, caption: str = "") -> dict:
-        """Envía un documento PDF adjunto con mensaje/caption y fallback a texto en caso de timeout."""
+    def send_pdf_document_sync(
+        self,
+        phone: str,
+        pdf_bytes: bytes,
+        filename: str,
+        caption: str = "",
+        _retry_on_closed: bool = True,
+    ) -> dict:
+        """Envía un documento PDF adjunto con reconexión automática ante Connection Closed y fallback a texto."""
         clean_phone = format_whatsapp_phone(phone)
         if not clean_phone:
             return {"status": "ERROR", "message": "Número telefónico inválido"}
-        
+
         base64_media = base64.b64encode(pdf_bytes).decode("utf-8")
-        media_sent = False
         try:
             with httpx.Client(timeout=httpx.Timeout(12.0, connect=4.0)) as client:
                 payload = {
@@ -263,23 +435,32 @@ class WhatsAppService:
                     json=payload,
                     headers=self.headers,
                 )
+                try:
+                    data = response.json()
+                except Exception:
+                    data = {"status": response.status_code, "text": response.text}
+
                 if response.status_code in (200, 201):
-                    try:
-                        return response.json()
-                    except Exception:
-                        return {"status": "SUCCESS"}
+                    return data if isinstance(data, dict) else {"status": "SUCCESS"}
+
                 logger.warning(
-                    "Fallo al enviar PDF por WhatsApp (status %s, resp: %s). Intentando texto de respaldo...",
+                    "Fallo al enviar PDF por WhatsApp (status %s, resp: %s).",
                     response.status_code,
-                    response.text,
+                    data,
                 )
+                if _is_connection_closed(response.status_code, data):
+                    if _retry_on_closed and self.reconnect_instance_sync():
+                        return self.send_pdf_document_sync(
+                            phone, pdf_bytes, filename, caption=caption, _retry_on_closed=False
+                        )
+                    return self._connection_closed_error(data, http_status=response.status_code)
         except httpx.TimeoutException as e:
             logger.warning("Timeout (%s) al subir PDF por WhatsApp a %s. Intentando envío como texto de respaldo...", e, clean_phone)
         except Exception as e:
             logger.warning("Error (%s) al enviar PDF por WhatsApp a %s. Intentando envío como texto de respaldo...", e, clean_phone)
 
-        # Fallback garantizado: enviar el resumen del pedido en texto plano si falla la subida del archivo PDF
-        return self.send_message_sync(clean_phone, caption)
+        # Fallback a texto plano cuando falla la subida del PDF por timeout o formato, no cuando el socket está cerrado
+        return self.send_message_sync(clean_phone, caption, _retry_on_closed=_retry_on_closed)
 
     async def send_message(self, phone: str, text: str) -> dict:
         """Envía un mensaje de texto asíncrono con protección ante timeouts."""

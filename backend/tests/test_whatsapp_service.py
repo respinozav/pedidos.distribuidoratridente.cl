@@ -1,0 +1,148 @@
+from pathlib import Path
+import asyncio
+import sys
+from unittest.mock import AsyncMock, MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.services.whatsapp_service import (
+    WhatsAppService,
+    _extract_api_error,
+    _is_connection_closed,
+)
+
+
+def _mock_response(status_code: int, json_data: dict):
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.json.return_value = json_data
+    resp.text = str(json_data)
+    return resp
+
+
+def test_detects_connection_closed_payload() -> None:
+    payload = {
+        "status": 500,
+        "error": "Internal Server Error",
+        "response": {"message": "Connection Closed"},
+    }
+    assert _is_connection_closed(500, payload) is True
+    assert _extract_api_error(payload) == "Connection Closed"
+
+
+def test_get_instance_state_sync_respects_live_close_state() -> None:
+    svc = WhatsAppService()
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.get.return_value = _mock_response(
+        200, {"instance": {"instanceName": svc.instance_name, "state": "close"}}
+    )
+
+    with patch("app.services.whatsapp_service.httpx.Client", return_value=mock_client):
+        result = svc.get_instance_state_sync()
+
+    assert result["instance"]["state"] == "close"
+    assert mock_client.get.call_count == 1
+
+
+def test_send_pdf_reconnects_and_retries_on_connection_closed() -> None:
+    svc = WhatsAppService()
+    closed_resp = _mock_response(
+        500,
+        {
+            "status": 500,
+            "error": "Internal Server Error",
+            "response": {"message": "Connection Closed"},
+        },
+    )
+    ok_resp = _mock_response(201, {"key": {"id": "MSG-123"}})
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.post.side_effect = [closed_resp, ok_resp]
+
+    with (
+        patch("app.services.whatsapp_service.httpx.Client", return_value=mock_client),
+        patch.object(svc, "reconnect_instance_sync", return_value=True) as mock_reconnect,
+    ):
+        res = svc.send_pdf_document_sync("+56912345678", b"%PDF-1.4 test", "pedido.pdf", "Hola")
+
+    mock_reconnect.assert_called_once()
+    assert mock_client.post.call_count == 2
+    assert res == {"key": {"id": "MSG-123"}}
+
+
+def test_send_pdf_returns_clear_error_when_reconnect_fails() -> None:
+    svc = WhatsAppService()
+    closed_resp = _mock_response(
+        500,
+        {
+            "status": 500,
+            "error": "Internal Server Error",
+            "response": {"message": "Connection Closed"},
+        },
+    )
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.post.return_value = closed_resp
+
+    with (
+        patch("app.services.whatsapp_service.httpx.Client", return_value=mock_client),
+        patch.object(svc, "reconnect_instance_sync", return_value=False) as mock_reconnect,
+    ):
+        res = svc.send_pdf_document_sync("+56912345678", b"%PDF-1.4 test", "pedido.pdf", "Hola")
+
+    mock_reconnect.assert_called_once()
+    # No debe intentar fallback de texto si el socket está cerrado y no reconectó
+    assert mock_client.post.call_count == 1
+    assert res["status"] == "ERROR"
+    assert res["code"] == "WHATSAPP_CONNECTION_CLOSED"
+    assert "Connection Closed" in res["message"]
+
+
+def test_send_message_sync_reconnects_and_retries() -> None:
+    svc = WhatsAppService()
+    closed_resp = _mock_response(
+        500,
+        {
+            "status": 500,
+            "error": "Internal Server Error",
+            "response": {"message": "Connection Closed"},
+        },
+    )
+    ok_resp = _mock_response(201, {"key": {"id": "TXT-1"}})
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.post.side_effect = [closed_resp, ok_resp]
+
+    with (
+        patch("app.services.whatsapp_service.httpx.Client", return_value=mock_client),
+        patch.object(svc, "reconnect_instance_sync", return_value=True) as mock_reconnect,
+    ):
+        res = svc.send_message_sync("+56912345678", "Mensaje de prueba")
+
+    mock_reconnect.assert_called_once()
+    assert mock_client.post.call_count == 2
+    assert res == {"key": {"id": "TXT-1"}}
+
+
+def test_async_get_instance_state_does_not_trust_stale_fetch_instances_when_closed() -> None:
+    svc = WhatsAppService()
+    live_closed = _mock_response(200, {"instance": {"instanceName": svc.instance_name, "state": "close"}})
+    stale_fetch = _mock_response(
+        200,
+        [{"name": svc.instance_name, "connectionStatus": "open", "ownerJid": "+56979875179@s.whatsapp.net"}],
+    )
+
+    mock_client = MagicMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+    mock_client.get = AsyncMock(side_effect=[live_closed, stale_fetch])
+
+    with patch("app.services.whatsapp_service.httpx.AsyncClient", return_value=mock_client):
+        result = asyncio.run(svc.get_instance_state())
+
+    assert result["instance"]["state"] == "DISCONNECTED"
+    assert result["instance"]["phone_number"] == "+56979875179"
