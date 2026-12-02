@@ -928,6 +928,8 @@ def notify_administrators_via_whatsapp(
                 status_code = result.get("status") if isinstance(result, dict) else "OK"
                 is_error = status_code == "ERROR" or (isinstance(status_code, int) and status_code >= 400)
                 if is_error:
+                    err_msg = result.get("message") if isinstance(result, dict) else str(result)
+                    raw_err = result.get("raw_error", result) if isinstance(result, dict) else result
                     _create_notification_log(
                         database=database,
                         pedido_id=order.id,
@@ -935,8 +937,8 @@ def notify_administrators_via_whatsapp(
                         tipo=tipo,
                         destinatario=dest_label,
                         estado="FALLIDO",
-                        mensaje=f"Error en respuesta de API WhatsApp: {result.get('message', result)}",
-                        error=str(result),
+                        mensaje=f"Error en respuesta de API WhatsApp: {err_msg or result}",
+                        error=str(raw_err),
                         duracion_ms=dur_ms,
                     )
                 else:
