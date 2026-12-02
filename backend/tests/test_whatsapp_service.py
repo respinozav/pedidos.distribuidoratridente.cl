@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.whatsapp_service import (
     WhatsAppService,
+    _clear_instance_unhealthy,
     _extract_api_error,
     _is_connection_closed,
 )
@@ -146,3 +147,53 @@ def test_async_get_instance_state_does_not_trust_stale_fetch_instances_when_clos
 
     assert result["instance"]["state"] == "DISCONNECTED"
     assert result["instance"]["phone_number"] == "+56979875179"
+
+
+def test_connection_closed_marks_unhealthy_and_overrides_fake_open() -> None:
+    svc = WhatsAppService()
+    _clear_instance_unhealthy(svc.instance_name)
+    closed_resp = _mock_response(
+        500,
+        {"status": 500, "error": "Internal Server Error", "response": {"message": ["Error: Connection Closed"]}},
+    )
+    mock_sync = MagicMock()
+    mock_sync.__enter__.return_value = mock_sync
+    mock_sync.post.return_value = closed_resp
+
+    with (
+        patch("app.services.whatsapp_service.httpx.Client", return_value=mock_sync),
+        patch.object(svc, "reconnect_instance_sync", return_value=False),
+    ):
+        svc.send_message_sync("+56912345678", "Hola")
+
+    fake_open = _mock_response(200, {"instance": {"state": "open"}})
+    empty_fetch = _mock_response(200, [])
+    mock_async = MagicMock()
+    mock_async.__aenter__ = AsyncMock(return_value=mock_async)
+    mock_async.__aexit__ = AsyncMock(return_value=None)
+    mock_async.get = AsyncMock(side_effect=[fake_open, empty_fetch])
+
+    with patch("app.services.whatsapp_service.httpx.AsyncClient", return_value=mock_async):
+        state_res = asyncio.run(svc.get_instance_state())
+
+    assert state_res["instance"]["state"] == "DISCONNECTED"
+    assert "Connection Closed" in (state_res["instance"]["connection_warning"] or "")
+    _clear_instance_unhealthy(svc.instance_name)
+
+
+def test_logout_deletes_ghost_instance_and_force_qr_regenerates() -> None:
+    svc = WhatsAppService()
+    mock_async = MagicMock()
+    mock_async.__aenter__ = AsyncMock(return_value=mock_async)
+    mock_async.__aexit__ = AsyncMock(return_value=None)
+    mock_async.delete = AsyncMock(side_effect=[_mock_response(400, {"error": "closed"}), _mock_response(200, {"deleted": True})])
+    mock_async.post = AsyncMock(return_value=_mock_response(201, {"qrcode": {"base64": "data:image/png;base64,NEWQR"}}))
+
+    with patch("app.services.whatsapp_service.httpx.AsyncClient", return_value=mock_async):
+        logout_res = asyncio.run(svc.logout_instance())
+        assert logout_res["status"] == "SUCCESS"
+
+        mock_async.delete = AsyncMock(return_value=_mock_response(200, {}))
+        qr_res = asyncio.run(svc.create_and_get_qr(force_new=True))
+        assert qr_res["state"] == "QR_READY"
+        assert qr_res["qr_code"] == "data:image/png;base64,NEWQR"

@@ -11,6 +11,26 @@ logger = logging.getLogger(__name__)
 
 _OPEN_STATES = {"open", "connected"}
 _CLOSED_STATES = {"close", "closed", "disconnected", "connecting"}
+_UNHEALTHY_INSTANCES: dict[str, float] = {}
+_UNHEALTHY_TTL_SECONDS = 600.0
+
+
+def _mark_instance_unhealthy(instance_name: str) -> None:
+    _UNHEALTHY_INSTANCES[instance_name] = time.monotonic()
+
+
+def _clear_instance_unhealthy(instance_name: str) -> None:
+    _UNHEALTHY_INSTANCES.pop(instance_name, None)
+
+
+def _is_instance_marked_unhealthy(instance_name: str) -> bool:
+    ts = _UNHEALTHY_INSTANCES.get(instance_name)
+    if ts is None:
+        return False
+    if (time.monotonic() - ts) > _UNHEALTHY_TTL_SECONDS:
+        _UNHEALTHY_INSTANCES.pop(instance_name, None)
+        return False
+    return True
 
 
 def _extract_api_error(data: Any, fallback: str = "") -> str:
@@ -137,7 +157,14 @@ class WhatsAppService:
 
                 # Normalizar estados cerrados para que el frontend siempre muestre desconectado con claridad
                 normalized_state = state.lower()
-                if normalized_state in _OPEN_STATES:
+                connection_warning = None
+                if normalized_state in _OPEN_STATES and _is_instance_marked_unhealthy(self.instance_name):
+                    final_state = "DISCONNECTED"
+                    connection_warning = (
+                        "Evolution API reporta sesión abierta, pero el último envío falló con Connection Closed. "
+                        "Desvincula o fuerza un nuevo QR para restablecer la sesión."
+                    )
+                elif normalized_state in _OPEN_STATES:
                     final_state = "open"
                 elif normalized_state == "connecting":
                     final_state = "connecting"
@@ -149,6 +176,7 @@ class WhatsAppService:
                         "instanceName": self.instance_name,
                         "state": final_state,
                         "raw_state": state,
+                        "connection_warning": connection_warning,
                         "phone_number": owner_number,
                         "profile_name": profile_name,
                         "profile_pic_url": profile_pic_url,
@@ -290,39 +318,95 @@ class WhatsAppService:
             return False
 
     async def logout_instance(self) -> dict:
-        """Desvincula y cierra la sesión de WhatsApp en Evolution API."""
+        """Desvincula y elimina la instancia en Evolution API para limpiar sesiones fantasma."""
         async with httpx.AsyncClient(timeout=15.0) as client:
             try:
-                response = await client.delete(
-                    f"{self.base_url}/instance/logout/{self.instance_name}",
-                    headers=self.headers,
+                logout_code = None
+                delete_code = None
+                try:
+                    resp_logout = await client.delete(
+                        f"{self.base_url}/instance/logout/{self.instance_name}",
+                        headers=self.headers,
+                    )
+                    logout_code = resp_logout.status_code
+                except Exception as exc:
+                    logger.warning("Logout de instancia '%s' falló (se intentará delete): %s", self.instance_name, exc)
+
+                try:
+                    resp_delete = await client.delete(
+                        f"{self.base_url}/instance/delete/{self.instance_name}",
+                        headers=self.headers,
+                    )
+                    delete_code = resp_delete.status_code
+                except Exception as exc:
+                    logger.warning("Delete de instancia '%s' falló: %s", self.instance_name, exc)
+
+                _clear_instance_unhealthy(self.instance_name)
+
+                if (logout_code and logout_code < 400) or (delete_code and delete_code in (200, 201, 204, 404)):
+                    return {
+                        "status": "SUCCESS",
+                        "message": "Dispositivo desvinculado e instancia limpiada correctamente",
+                        "code": delete_code or logout_code,
+                    }
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"No se pudo desvincular en Evolution API (logout={logout_code}, delete={delete_code})",
                 )
-                return {
-                    "status": "SUCCESS",
-                    "message": "Dispositivo desvinculado correctamente",
-                    "code": response.status_code,
-                }
+            except HTTPException:
+                raise
             except Exception as e:
                 logger.exception("Error al desvincular dispositivo en Evolution API")
                 raise HTTPException(status_code=500, detail=f"No se pudo desvincular: {str(e)}")
 
+    @staticmethod
+    def _extract_qr_from_payload(data: Any) -> str | None:
+        if not isinstance(data, dict):
+            return None
+        return data.get("base64") or (
+            data.get("qrcode", {}).get("base64")
+            if isinstance(data.get("qrcode"), dict)
+            else None
+        )
 
-    async def create_and_get_qr(self) -> dict:
-        """Crea la instancia si no existe y devuelve el QR en base64."""
-        async with httpx.AsyncClient(timeout=15.0) as client:
+    async def create_and_get_qr(self, force_new: bool = False) -> dict:
+        """Crea la instancia si no existe (o la recrea si force_new=True) y devuelve el QR en base64."""
+        import asyncio
+
+        async with httpx.AsyncClient(timeout=20.0) as client:
             try:
+                _clear_instance_unhealthy(self.instance_name)
+
+                if force_new:
+                    for ep in ("logout", "delete"):
+                        try:
+                            await client.delete(
+                                f"{self.base_url}/instance/{ep}/{self.instance_name}",
+                                headers=self.headers,
+                            )
+                        except Exception:
+                            pass
+                    await asyncio.sleep(0.6)
+
                 create_payload = {
                     "instanceName": self.instance_name,
                     "integration": "WHATSAPP-BAILEYS",
+                    "qrcode": True,
                 }
+                qr_code = None
                 try:
-                    await client.post(
+                    create_resp = await client.post(
                         f"{self.base_url}/instance/create",
                         json=create_payload,
                         headers=self.headers,
                     )
+                    if create_resp.status_code in (200, 201):
+                        qr_code = self._extract_qr_from_payload(create_resp.json())
                 except Exception:
                     pass
+
+                if qr_code:
+                    return {"qr_code": qr_code, "state": "QR_READY"}
 
                 response = await client.get(
                     f"{self.base_url}/instance/connect/{self.instance_name}",
@@ -331,11 +415,12 @@ class WhatsAppService:
 
                 if response.status_code in (200, 201):
                     data = response.json()
-                    qr_code = data.get("base64") or (
-                        data.get("qrcode", {}).get("base64")
-                        if isinstance(data.get("qrcode"), dict)
-                        else None
-                    )
+                    qr_code = self._extract_qr_from_payload(data)
+                    # Si no devolvió QR porque la instancia quedó pegada en estado fantasma y aún no forzamos recreación:
+                    if not qr_code and not force_new:
+                        state_hint = str(data.get("instance", {}).get("state") or data.get("state") or "").lower()
+                        if state_hint not in _OPEN_STATES:
+                            return await self.create_and_get_qr(force_new=True)
                     return {
                         "qr_code": qr_code,
                         "state": "QR_READY" if qr_code else data.get("instance", {}).get("state", "CONNECTED"),
@@ -347,8 +432,13 @@ class WhatsAppService:
             except Exception as e:
                 logger.exception("Error al comunicarse con Evolution API")
                 raise HTTPException(status_code=503, detail=f"Evolution API no disponible ({str(e)})")
+                raise
+            except Exception as e:
+                logger.exception("Error al comunicarse con Evolution API")
+                raise HTTPException(status_code=503, detail=f"Evolution API no disponible ({str(e)})")
 
     def _connection_closed_error(self, raw_error: Any, http_status: int = 500) -> dict:
+        _mark_instance_unhealthy(self.instance_name)
         return {
             "status": "ERROR",
             "http_status": http_status,
@@ -384,6 +474,7 @@ class WhatsAppService:
                     data = {"status": response.status_code, "text": response.text}
 
                 if response.status_code in (200, 201):
+                    _clear_instance_unhealthy(self.instance_name)
                     logger.info("Resultado sendText WhatsApp (%s): %s", response.status_code, data)
                     return data
 
@@ -441,6 +532,7 @@ class WhatsAppService:
                     data = {"status": response.status_code, "text": response.text}
 
                 if response.status_code in (200, 201):
+                    _clear_instance_unhealthy(self.instance_name)
                     return data if isinstance(data, dict) else {"status": "SUCCESS"}
 
                 logger.warning(
