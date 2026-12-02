@@ -12,8 +12,8 @@ async def get_whatsapp_status(_: SuperAdminUser):
 
 
 @router.get("/qr")
-async def get_whatsapp_qr(_: SuperAdminUser):
-    return await ws_service.create_and_get_qr()
+async def get_whatsapp_qr(_: SuperAdminUser, force_new: bool = False):
+    return await ws_service.create_and_get_qr(force_new=force_new)
 
 
 @router.post("/restart")
