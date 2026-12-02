@@ -197,3 +197,28 @@ def test_logout_deletes_ghost_instance_and_force_qr_regenerates() -> None:
         qr_res = asyncio.run(svc.create_and_get_qr(force_new=True))
         assert qr_res["state"] == "QR_READY"
         assert qr_res["qr_code"] == "data:image/png;base64,NEWQR"
+
+
+def test_force_qr_retries_connect_until_qr_ready() -> None:
+    svc = WhatsAppService()
+    mock_async = MagicMock()
+    mock_async.__aenter__ = AsyncMock(return_value=mock_async)
+    mock_async.__aexit__ = AsyncMock(return_value=None)
+    mock_async.delete = AsyncMock(return_value=_mock_response(200, {}))
+    mock_async.post = AsyncMock(return_value=_mock_response(201, {"instance": {"state": "connecting"}}))
+    mock_async.get = AsyncMock(
+        side_effect=[
+            _mock_response(200, {"count": 0}),
+            _mock_response(200, {"base64": "data:image/png;base64,DELAYEDQR"}),
+        ]
+    )
+
+    with (
+        patch("app.services.whatsapp_service.httpx.AsyncClient", return_value=mock_async),
+        patch("asyncio.sleep", new=AsyncMock()),
+    ):
+        qr_res = asyncio.run(svc.create_and_get_qr(force_new=True))
+
+    assert qr_res["state"] == "QR_READY"
+    assert qr_res["qr_code"] == "data:image/png;base64,DELAYEDQR"
+    assert mock_async.get.call_count == 2

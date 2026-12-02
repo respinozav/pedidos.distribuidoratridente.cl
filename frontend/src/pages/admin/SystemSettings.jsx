@@ -109,6 +109,11 @@ function WhatsAppConnector({ onStatusUpdate }) {
         await checkStatus();
       } else {
         await checkStatus();
+        Swal.fire(
+          "Sin código QR",
+          "Evolution API no entregó el código QR todavía. Intenta presionar 'Desvincular / Limpiar' y luego 'Generar Código QR'.",
+          "warning"
+        );
       }
     } catch (err) {
       const detail = err.response?.data?.detail || "No se pudo generar el código QR. Verifica que el contenedor de Evolution API esté activo.";
@@ -411,6 +416,16 @@ function WhatsAppConnector({ onStatusUpdate }) {
           >
             <RefreshCw size={16} />
             <span>Reconectar Instancia</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline-danger d-inline-flex align-items-center gap-2 px-3 py-2"
+            onClick={handleDisconnect}
+            disabled={loadingAction}
+            style={{ fontWeight: 600, fontSize: "0.9rem" }}
+          >
+            <LogOut size={16} />
+            <span>Desvincular / Limpiar</span>
           </button>
         </div>
       )}
