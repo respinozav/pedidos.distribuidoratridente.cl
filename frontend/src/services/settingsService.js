@@ -17,8 +17,10 @@ export const getWhatsAppStatus = async () => {
   return response.data;
 };
 
-export const getWhatsAppQR = async () => {
-  const response = await api.get("/whatsapp/qr");
+export const getWhatsAppQR = async (forceNew = false) => {
+  const response = await api.get("/whatsapp/qr", {
+    params: forceNew ? { force_new: true } : undefined,
+  });
   return response.data;
 };
 

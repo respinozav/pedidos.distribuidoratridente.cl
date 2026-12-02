@@ -70,10 +70,10 @@ function WhatsAppConnector({ onStatusUpdate }) {
     }
   };
 
-  const handleGenerateQR = async () => {
+  const handleGenerateQR = async (forceNew = false) => {
     setLoadingAction(true);
     try {
-      const data = await getWhatsAppQR();
+      const data = await getWhatsAppQR(Boolean(forceNew));
       if (data.qr_code) {
         setQrBase64(data.qr_code.startsWith("data:") ? data.qr_code : `data:image/png;base64,${data.qr_code}`);
         setStatus("QR_READY");
@@ -109,6 +109,11 @@ function WhatsAppConnector({ onStatusUpdate }) {
         await checkStatus();
       } else {
         await checkStatus();
+        Swal.fire(
+          "Sin código QR",
+          "Evolution API no entregó el código QR todavía. Intenta presionar 'Desvincular / Limpiar' y luego 'Generar Código QR'.",
+          "warning"
+        );
       }
     } catch (err) {
       const detail = err.response?.data?.detail || "No se pudo generar el código QR. Verifica que el contenedor de Evolution API esté activo.";
@@ -233,14 +238,24 @@ function WhatsAppConnector({ onStatusUpdate }) {
           </div>
         )}
 
-        <div className="d-flex gap-2">
+        <div className="d-flex flex-wrap gap-2">
           <button
             type="button"
             className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1"
             onClick={checkStatus}
+            disabled={loadingAction}
           >
             <RefreshCw size={14} />
             <span>Actualizar Estado</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-1"
+            onClick={() => handleGenerateQR(true)}
+            disabled={loadingAction}
+          >
+            <QrCode size={14} />
+            <span>Forzar Nuevo QR</span>
           </button>
           <button
             type="button"
@@ -307,7 +322,8 @@ function WhatsAppConnector({ onStatusUpdate }) {
               <p className="text-muted mb-0 small">
                 {status === "CONNECTING"
                   ? "La sesión está intentando restablecer la conexión con WhatsApp."
-                  : "La sesión se cerró o fue desvinculada. Intenta reconectar o escanea un nuevo código QR."}
+                  : instanceInfo?.connection_warning ||
+                    "La sesión se cerró o fue desvinculada. Intenta reconectar o escanea un nuevo código QR."}
               </p>
             </div>
           </div>
@@ -361,7 +377,7 @@ function WhatsAppConnector({ onStatusUpdate }) {
               <button
                 type="button"
                 className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1"
-                onClick={handleGenerateQR}
+                onClick={() => handleGenerateQR(true)}
                 disabled={loadingAction}
               >
                 <QrCode size={14} />
@@ -375,7 +391,7 @@ function WhatsAppConnector({ onStatusUpdate }) {
           <button
             type="button"
             className="btn btn-success d-inline-flex align-items-center gap-2 px-4 py-2"
-            onClick={handleGenerateQR}
+            onClick={() => handleGenerateQR(true)}
             disabled={loadingAction}
             style={{ fontWeight: 600, fontSize: "0.9rem" }}
           >
@@ -400,6 +416,16 @@ function WhatsAppConnector({ onStatusUpdate }) {
           >
             <RefreshCw size={16} />
             <span>Reconectar Instancia</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline-danger d-inline-flex align-items-center gap-2 px-3 py-2"
+            onClick={handleDisconnect}
+            disabled={loadingAction}
+            style={{ fontWeight: 600, fontSize: "0.9rem" }}
+          >
+            <LogOut size={16} />
+            <span>Desvincular / Limpiar</span>
           </button>
         </div>
       )}
