@@ -75,6 +75,7 @@ function WhatsAppConnector({ onStatusUpdate }) {
     try {
       const data = await getWhatsAppQR(Boolean(forceNew));
       if (data.qr_code) {
+        setInstanceInfo(null);
         setQrBase64(data.qr_code.startsWith("data:") ? data.qr_code : `data:image/png;base64,${data.qr_code}`);
         setStatus("QR_READY");
 
@@ -84,8 +85,8 @@ function WhatsAppConnector({ onStatusUpdate }) {
           try {
             const checkData = await getWhatsAppStatus();
             const instance = checkData?.instance || {};
-            const state = instance.state || checkData?.state;
-            if (state === "open" || state === "CONNECTED") {
+            const state = String(instance.state || checkData?.state || "").toLowerCase();
+            if (state === "open" || state === "connected") {
               setStatus("CONNECTED");
               setQrBase64(null);
               setInstanceInfo(instance);
@@ -139,6 +140,7 @@ function WhatsAppConnector({ onStatusUpdate }) {
       setLoadingAction(true);
       try {
         await disconnectWhatsApp();
+        if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
         setStatus("DISCONNECTED");
         setQrBase64(null);
         setInstanceInfo(null);
@@ -151,7 +153,8 @@ function WhatsAppConnector({ onStatusUpdate }) {
           showConfirmButton: false,
         });
       } catch (err) {
-        Swal.fire("Error", "No fue posible desvincular el dispositivo.", "error");
+        const detail = err.response?.data?.detail || "No fue posible desvincular el dispositivo.";
+        Swal.fire("Error", detail, "error");
       } finally {
         setLoadingAction(false);
       }
@@ -289,17 +292,15 @@ function WhatsAppConnector({ onStatusUpdate }) {
     <div className="py-3">
       {status !== "QR_READY" && (
         <div
-          className={`d-flex align-items-center justify-content-between gap-3 p-3 rounded-3 mb-4 border ${
-            status === "CONNECTING"
+          className={`d-flex align-items-center justify-content-between gap-3 p-3 rounded-3 mb-4 border ${status === "CONNECTING"
               ? "bg-warning-subtle border-warning-subtle"
               : "bg-danger-subtle border-danger-subtle"
-          }`}
+            }`}
         >
           <div className="d-flex align-items-center gap-3">
             <div
-              className={`rounded-circle p-2 d-flex align-items-center justify-content-center text-white ${
-                status === "CONNECTING" ? "bg-warning" : "bg-danger"
-              }`}
+              className={`rounded-circle p-2 d-flex align-items-center justify-content-center text-white ${status === "CONNECTING" ? "bg-warning" : "bg-danger"
+                }`}
               style={{ width: "44px", height: "44px", flexShrink: 0 }}
             >
               <AlertCircle size={22} />
@@ -310,11 +311,10 @@ function WhatsAppConnector({ onStatusUpdate }) {
                   {status === "CONNECTING" ? "Reconectando Instancia..." : "WhatsApp No Conectado"}
                 </h6>
                 <span
-                  className={`badge ${
-                    status === "CONNECTING"
+                  className={`badge ${status === "CONNECTING"
                       ? "bg-warning text-dark"
                       : "bg-danger text-white"
-                  }`}
+                    }`}
                 >
                   {status === "CONNECTING" ? "Conectando" : "Desconectado"}
                 </span>
@@ -323,7 +323,7 @@ function WhatsAppConnector({ onStatusUpdate }) {
                 {status === "CONNECTING"
                   ? "La sesión está intentando restablecer la conexión con WhatsApp."
                   : instanceInfo?.connection_warning ||
-                    "La sesión se cerró o fue desvinculada. Intenta reconectar o escanea un nuevo código QR."}
+                  "La sesión se cerró o fue desvinculada. Intenta reconectar o escanea un nuevo código QR."}
               </p>
             </div>
           </div>
@@ -348,87 +348,87 @@ function WhatsAppConnector({ onStatusUpdate }) {
           Genera un código QR y escanéalo desde la app de WhatsApp de tu teléfono en <strong>Dispositivos vinculados &gt; Vincular un dispositivo</strong>.
         </p>
 
-      {status === "QR_READY" && qrBase64 ? (
-        <div className="d-flex flex-column align-items-center my-3">
-          <div className="p-3 bg-white border rounded shadow-sm">
-            <img
-              src={qrBase64}
-              alt="Código QR WhatsApp"
-              className="rounded"
-              style={{ width: "240px", height: "240px", objectFit: "contain", display: "block" }}
-            />
-          </div>
-          <div className="mt-3">
-            <div className="d-flex align-items-center justify-content-center gap-2 text-primary mb-3">
-              <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-              <small className="fw-semibold" style={{ fontSize: "0.78rem" }}>
-                Esperando escaneo desde el móvil...
-              </small>
+        {status === "QR_READY" && qrBase64 ? (
+          <div className="d-flex flex-column align-items-center my-3">
+            <div className="p-3 bg-white border rounded shadow-sm">
+              <img
+                src={qrBase64}
+                alt="Código QR WhatsApp"
+                className="rounded"
+                style={{ width: "240px", height: "240px", objectFit: "contain", display: "block" }}
+              />
             </div>
-            <div className="d-flex justify-content-center gap-2">
-              <button
-                type="button"
-                className="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-1"
-                onClick={checkStatus}
-              >
-                <RefreshCw size={14} />
-                <span>Verificar Conexión</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1"
-                onClick={() => handleGenerateQR(true)}
-                disabled={loadingAction}
-              >
-                <QrCode size={14} />
-                <span>Regenerar QR</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="d-flex flex-wrap justify-content-center gap-2">
-          <button
-            type="button"
-            className="btn btn-success d-inline-flex align-items-center gap-2 px-4 py-2"
-            onClick={() => handleGenerateQR(true)}
-            disabled={loadingAction}
-            style={{ fontWeight: 600, fontSize: "0.9rem" }}
-          >
-            {loadingAction ? (
-              <>
+            <div className="mt-3">
+              <div className="d-flex align-items-center justify-content-center gap-2 text-primary mb-3">
                 <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-                <span>Procesando...</span>
-              </>
-            ) : (
-              <>
-                <QrCode size={18} />
-                <span>Generar Código QR</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline-primary d-inline-flex align-items-center gap-2 px-3 py-2"
-            onClick={handleRestart}
-            disabled={loadingAction}
-            style={{ fontWeight: 600, fontSize: "0.9rem" }}
-          >
-            <RefreshCw size={16} />
-            <span>Reconectar Instancia</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline-danger d-inline-flex align-items-center gap-2 px-3 py-2"
-            onClick={handleDisconnect}
-            disabled={loadingAction}
-            style={{ fontWeight: 600, fontSize: "0.9rem" }}
-          >
-            <LogOut size={16} />
-            <span>Desvincular / Limpiar</span>
-          </button>
-        </div>
-      )}
+                <small className="fw-semibold" style={{ fontSize: "0.78rem" }}>
+                  Esperando escaneo desde el móvil...
+                </small>
+              </div>
+              <div className="d-flex justify-content-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-1"
+                  onClick={checkStatus}
+                >
+                  <RefreshCw size={14} />
+                  <span>Verificar Conexión</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1"
+                  onClick={() => handleGenerateQR(true)}
+                  disabled={loadingAction}
+                >
+                  <QrCode size={14} />
+                  <span>Regenerar QR</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="d-flex flex-wrap justify-content-center gap-2">
+            <button
+              type="button"
+              className="btn btn-success d-inline-flex align-items-center gap-2 px-4 py-2"
+              onClick={() => handleGenerateQR(true)}
+              disabled={loadingAction}
+              style={{ fontWeight: 600, fontSize: "0.9rem" }}
+            >
+              {loadingAction ? (
+                <>
+                  <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                  <span>Procesando...</span>
+                </>
+              ) : (
+                <>
+                  <QrCode size={18} />
+                  <span>Generar Código QR</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline-primary d-inline-flex align-items-center gap-2 px-3 py-2"
+              onClick={handleRestart}
+              disabled={loadingAction}
+              style={{ fontWeight: 600, fontSize: "0.9rem" }}
+            >
+              <RefreshCw size={16} />
+              <span>Reconectar Instancia</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline-danger d-inline-flex align-items-center gap-2 px-3 py-2"
+              onClick={handleDisconnect}
+              disabled={loadingAction}
+              style={{ fontWeight: 600, fontSize: "0.9rem" }}
+            >
+              <LogOut size={16} />
+              <span>Desvincular / Limpiar</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -438,7 +438,7 @@ export default function SystemSettings() {
   const [activeTab, setActiveTab] = useState("smtp");
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
-const [error, setError] = useState("");
+  const [error, setError] = useState("");
   const [whatsappInfo, setWhatsappInfo] = useState(null);
   const [settings, setSettings] = useState({
     smtp_host: "",
@@ -518,7 +518,7 @@ const [error, setError] = useState("");
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
-setError("");
+    setError("");
     try {
       const payload = {
         ...settings,
@@ -699,10 +699,10 @@ setError("");
               {activeTab === "smtp"
                 ? "SMTP"
                 : activeTab === "whatsapp"
-                ? "WhatsApp"
-                : activeTab === "session"
-                ? "Sesión"
-                : "Zona Horaria"}
+                  ? "WhatsApp"
+                  : activeTab === "session"
+                    ? "Sesión"
+                    : "Zona Horaria"}
             </span>
           </div>
 
