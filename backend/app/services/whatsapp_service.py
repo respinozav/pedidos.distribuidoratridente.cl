@@ -1,6 +1,8 @@
 import base64
 import json
 import logging
+from pathlib import Path
+import tempfile
 import time
 from typing import Any
 
@@ -79,40 +81,31 @@ def format_whatsapp_phone(phone: str) -> str:
     return digits
 
 
-def _load_active_instance_name() -> str | None:
-    """Lee el nombre de instancia WhatsApp activo desde system_settings (si la BD está disponible)."""
-    try:
-        from app.core.database import SessionLocal
-        from app.models.system_settings import SystemSettings
+def _instance_state_file(base_name: str) -> Path:
+    safe_base = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in base_name)
+    return Path(tempfile.gettempdir()) / f"tridente_whatsapp_instance_{safe_base}.json"
 
-        db = SessionLocal()
-        try:
-            row = db.query(SystemSettings.whatsapp_instance_name).filter(SystemSettings.id == 1).first()
-            if row and row[0]:
-                return str(row[0]).strip() or None
-        finally:
-            db.close()
+
+def _load_active_instance_name(base_name: str = "tridente_ws") -> str | None:
+    """Lee el nombre de instancia WhatsApp activo desde disco (compartido entre workers)."""
+    try:
+        state_file = _instance_state_file(base_name)
+        if state_file.exists():
+            data = json.loads(state_file.read_text(encoding="utf-8"))
+            name = str(data.get("instance_name") or "").strip()
+            return name or None
     except Exception:
         pass
     return None
 
 
-def _save_active_instance_name(instance_name: str) -> None:
-    """Persiste el nombre de instancia WhatsApp activo en system_settings."""
+def _save_active_instance_name(instance_name: str, base_name: str = "tridente_ws") -> None:
+    """Persiste el nombre de instancia WhatsApp activo en disco sin tocar el esquema de BD."""
     try:
-        from app.core.database import SessionLocal
-        from app.models.system_settings import SystemSettings
-
-        db = SessionLocal()
-        try:
-            row = db.query(SystemSettings).filter(SystemSettings.id == 1).first()
-            if row:
-                row.whatsapp_instance_name = instance_name
-                db.commit()
-        finally:
-            db.close()
+        state_file = _instance_state_file(base_name)
+        state_file.write_text(json.dumps({"instance_name": instance_name}), encoding="utf-8")
     except Exception as exc:
-        logger.warning("No se pudo persistir whatsapp_instance_name='%s' en BD: %s", instance_name, exc)
+        logger.warning("No se pudo persistir whatsapp_instance_name='%s': %s", instance_name, exc)
 
 
 class WhatsAppService:
@@ -131,11 +124,11 @@ class WhatsAppService:
     @property
     def instance_name(self) -> str:
         now = time.monotonic()
-        if (now - self._cached_db_ts) > 5.0:
+        if (now - self._cached_db_ts) > 2.0:
             self._cached_db_ts = now
-            db_name = _load_active_instance_name()
-            if db_name:
-                self._cached_db_instance = db_name
+            saved_name = _load_active_instance_name(self._base_instance_name)
+            if saved_name:
+                self._cached_db_instance = saved_name
         return self._cached_db_instance or self._instance_name_override or self._base_instance_name
 
     @instance_name.setter
@@ -151,7 +144,7 @@ class WhatsAppService:
         if new_name == current:
             new_name = f"{self._base_instance_name}_{int(time.time())}_r"
         self.instance_name = new_name
-        _save_active_instance_name(new_name)
+        _save_active_instance_name(new_name, self._base_instance_name)
         _clear_instance_unhealthy(current)
         _clear_instance_unhealthy(new_name)
         logger.warning("Instancia WhatsApp rotada de '%s' a '%s' para destrabar sesión.", current, new_name)

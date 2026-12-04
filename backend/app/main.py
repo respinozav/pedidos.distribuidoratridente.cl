@@ -79,7 +79,6 @@ async def lifespan(app: FastAPI):
         with engine.begin() as conn:
             conn.execute(text(f"ALTER TABLE {schema}.usuarios ADD COLUMN IF NOT EXISTS recibe_camila_whatsapp BOOLEAN NOT NULL DEFAULT false;"))
             conn.execute(text(f"ALTER TABLE {schema}.usuarios ADD COLUMN IF NOT EXISTS recibe_camila_email BOOLEAN NOT NULL DEFAULT false;"))
-            conn.execute(text(f"ALTER TABLE {schema}.system_settings ADD COLUMN IF NOT EXISTS whatsapp_instance_name VARCHAR NULL;"))
             
             # Limpieza y seguridad crítica protegida: Eliminar usuarios clientes solo si no tienen dependencias
             try:
