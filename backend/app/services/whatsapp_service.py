@@ -79,6 +79,42 @@ def format_whatsapp_phone(phone: str) -> str:
     return digits
 
 
+def _load_active_instance_name() -> str | None:
+    """Lee el nombre de instancia WhatsApp activo desde system_settings (si la BD está disponible)."""
+    try:
+        from app.core.database import SessionLocal
+        from app.models.system_settings import SystemSettings
+
+        db = SessionLocal()
+        try:
+            row = db.query(SystemSettings.whatsapp_instance_name).filter(SystemSettings.id == 1).first()
+            if row and row[0]:
+                return str(row[0]).strip() or None
+        finally:
+            db.close()
+    except Exception:
+        pass
+    return None
+
+
+def _save_active_instance_name(instance_name: str) -> None:
+    """Persiste el nombre de instancia WhatsApp activo en system_settings."""
+    try:
+        from app.core.database import SessionLocal
+        from app.models.system_settings import SystemSettings
+
+        db = SessionLocal()
+        try:
+            row = db.query(SystemSettings).filter(SystemSettings.id == 1).first()
+            if row:
+                row.whatsapp_instance_name = instance_name
+                db.commit()
+        finally:
+            db.close()
+    except Exception as exc:
+        logger.warning("No se pudo persistir whatsapp_instance_name='%s' en BD: %s", instance_name, exc)
+
+
 class WhatsAppService:
     def __init__(self) -> None:
         settings = get_settings()
@@ -87,7 +123,39 @@ class WhatsAppService:
             "apikey": settings.evolution_api_global_key,
             "Content-Type": "application/json",
         }
-        self.instance_name = settings.whatsapp_instance_name
+        self._base_instance_name = settings.whatsapp_instance_name
+        self._instance_name_override: str | None = None
+        self._cached_db_instance: str | None = None
+        self._cached_db_ts: float = 0.0
+
+    @property
+    def instance_name(self) -> str:
+        now = time.monotonic()
+        if (now - self._cached_db_ts) > 5.0:
+            self._cached_db_ts = now
+            db_name = _load_active_instance_name()
+            if db_name:
+                self._cached_db_instance = db_name
+        return self._cached_db_instance or self._instance_name_override or self._base_instance_name
+
+    @instance_name.setter
+    def instance_name(self, value: str) -> None:
+        self._instance_name_override = value
+        self._cached_db_instance = value
+        self._cached_db_ts = time.monotonic()
+
+    def _rotate_instance_name(self) -> str:
+        """Asigna un nuevo nombre de instancia limpio cuando Evolution API bloquea la instancia previa."""
+        current = self.instance_name
+        new_name = f"{self._base_instance_name}_{int(time.time())}"
+        if new_name == current:
+            new_name = f"{self._base_instance_name}_{int(time.time())}_r"
+        self.instance_name = new_name
+        _save_active_instance_name(new_name)
+        _clear_instance_unhealthy(current)
+        _clear_instance_unhealthy(new_name)
+        logger.warning("Instancia WhatsApp rotada de '%s' a '%s' para destrabar sesión.", current, new_name)
+        return new_name
 
     async def get_instance_state(self) -> dict:
         """Verifica si la instancia está conectada y obtiene los datos del número vinculado."""
@@ -443,10 +511,15 @@ class WhatsAppService:
                 except Exception:
                     pass
 
-                detail = f"No se pudo desvincular en Evolution API (logout={logout_code}, delete={delete_code})"
-                if last_error:
-                    detail = f"{detail}: {last_error}"
-                raise HTTPException(status_code=502, detail=detail)
+                # Si Evolution API dejó la instancia zombi (ej. logout=500, delete=400),
+                # rotar a una nueva instancia limpia para permitir desvincular y vincular sin bloqueo.
+                new_name = self._rotate_instance_name()
+                return {
+                    "status": "SUCCESS",
+                    "message": "Dispositivo desvinculado y sesión reiniciada correctamente",
+                    "code": 200,
+                    "instance_name": new_name,
+                }
             except HTTPException:
                 raise
             except Exception as e:
@@ -472,7 +545,11 @@ class WhatsAppService:
                 _clear_instance_unhealthy(self.instance_name)
 
                 if force_new:
-                    await self._teardown_instance(client)
+                    logout_code, delete_code, _ = await self._teardown_instance(client)
+                    if delete_code not in (200, 201, 204, 404) and (logout_code is None or logout_code >= 400):
+                        # Si Evolution API bloqueó el borrado de la instancia actual (ej. logout=500, delete=400),
+                        # rotar a una instancia limpia para garantizar la emisión del nuevo QR.
+                        self._rotate_instance_name()
                     await asyncio.sleep(0.8)
 
                 create_payload = {
