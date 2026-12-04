@@ -317,42 +317,109 @@ class WhatsAppService:
         except Exception:
             return False
 
+    async def _teardown_instance(self, client: httpx.AsyncClient) -> tuple[int | None, int | None, str]:
+        """Cierra sesión y elimina la instancia en Evolution API con espera y reintento ante locks."""
+        import asyncio
+
+        logout_code: int | None = None
+        delete_code: int | None = None
+        last_error = ""
+
+        try:
+            resp_logout = await client.delete(
+                f"{self.base_url}/instance/logout/{self.instance_name}",
+                headers=self.headers,
+            )
+            logout_code = resp_logout.status_code
+            if logout_code >= 400:
+                try:
+                    last_error = _extract_api_error(resp_logout.json(), resp_logout.text)
+                except Exception:
+                    last_error = resp_logout.text
+                logger.warning("Logout de instancia '%s' respondió %s: %s", self.instance_name, logout_code, last_error)
+        except Exception as exc:
+            last_error = str(exc)
+            logger.warning("Logout de instancia '%s' falló (se intentará delete): %s", self.instance_name, exc)
+
+        # Dar tiempo a Baileys/Evolution API para liberar el socket antes de eliminar la instancia
+        if logout_code is not None:
+            await asyncio.sleep(0.8)
+
+        for attempt in range(2):
+            try:
+                resp_delete = await client.delete(
+                    f"{self.base_url}/instance/delete/{self.instance_name}",
+                    headers=self.headers,
+                )
+                delete_code = resp_delete.status_code
+                if delete_code in (200, 201, 204, 404):
+                    break
+                try:
+                    last_error = _extract_api_error(resp_delete.json(), resp_delete.text)
+                except Exception:
+                    last_error = resp_delete.text
+                logger.warning(
+                    "Delete de instancia '%s' (intento %d) respondió %s: %s",
+                    self.instance_name,
+                    attempt + 1,
+                    delete_code,
+                    last_error,
+                )
+            except Exception as exc:
+                last_error = str(exc)
+                logger.warning("Delete de instancia '%s' (intento %d) falló: %s", self.instance_name, attempt + 1, exc)
+
+            if attempt == 0:
+                await asyncio.sleep(1.0)
+
+        _clear_instance_unhealthy(self.instance_name)
+        return logout_code, delete_code, last_error
+
     async def logout_instance(self) -> dict:
         """Desvincula y elimina la instancia en Evolution API para limpiar sesiones fantasma."""
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=20.0) as client:
             try:
-                logout_code = None
-                delete_code = None
-                try:
-                    resp_logout = await client.delete(
-                        f"{self.base_url}/instance/logout/{self.instance_name}",
-                        headers=self.headers,
-                    )
-                    logout_code = resp_logout.status_code
-                except Exception as exc:
-                    logger.warning("Logout de instancia '%s' falló (se intentará delete): %s", self.instance_name, exc)
+                logout_code, delete_code, last_error = await self._teardown_instance(client)
 
-                try:
-                    resp_delete = await client.delete(
-                        f"{self.base_url}/instance/delete/{self.instance_name}",
-                        headers=self.headers,
-                    )
-                    delete_code = resp_delete.status_code
-                except Exception as exc:
-                    logger.warning("Delete de instancia '%s' falló: %s", self.instance_name, exc)
-
-                _clear_instance_unhealthy(self.instance_name)
-
-                if (logout_code and logout_code < 400) or (delete_code and delete_code in (200, 201, 204, 404)):
+                if (logout_code is not None and logout_code < 400) or (
+                    delete_code is not None and delete_code in (200, 201, 204, 404)
+                ):
                     return {
                         "status": "SUCCESS",
                         "message": "Dispositivo desvinculado e instancia limpiada correctamente",
                         "code": delete_code or logout_code,
                     }
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"No se pudo desvincular en Evolution API (logout={logout_code}, delete={delete_code})",
-                )
+
+                # Fallback: confirmar si pese al error HTTP la instancia ya quedó desconectada o eliminada
+                try:
+                    st_resp = await client.get(
+                        f"{self.base_url}/instance/connectionState/{self.instance_name}",
+                        headers=self.headers,
+                    )
+                    if st_resp.status_code == 404:
+                        return {
+                            "status": "SUCCESS",
+                            "message": "Dispositivo desvinculado correctamente",
+                            "code": 404,
+                        }
+                    if st_resp.status_code == 200:
+                        st_data = st_resp.json()
+                        live_state = str(
+                            st_data.get("instance", {}).get("state") or st_data.get("state") or ""
+                        ).lower()
+                        if live_state in _CLOSED_STATES:
+                            return {
+                                "status": "SUCCESS",
+                                "message": "Sesión de WhatsApp cerrada correctamente",
+                                "code": 200,
+                            }
+                except Exception:
+                    pass
+
+                detail = f"No se pudo desvincular en Evolution API (logout={logout_code}, delete={delete_code})"
+                if last_error:
+                    detail = f"{detail}: {last_error}"
+                raise HTTPException(status_code=502, detail=detail)
             except HTTPException:
                 raise
             except Exception as e:
@@ -378,15 +445,8 @@ class WhatsAppService:
                 _clear_instance_unhealthy(self.instance_name)
 
                 if force_new:
-                    for ep in ("logout", "delete"):
-                        try:
-                            await client.delete(
-                                f"{self.base_url}/instance/{ep}/{self.instance_name}",
-                                headers=self.headers,
-                            )
-                        except Exception:
-                            pass
-                    await asyncio.sleep(0.6)
+                    await self._teardown_instance(client)
+                    await asyncio.sleep(0.8)
 
                 create_payload = {
                     "instanceName": self.instance_name,
@@ -394,16 +454,35 @@ class WhatsAppService:
                     "qrcode": True,
                 }
                 qr_code = None
-                try:
-                    create_resp = await client.post(
-                        f"{self.base_url}/instance/create",
-                        json=create_payload,
-                        headers=self.headers,
-                    )
-                    if create_resp.status_code in (200, 201):
-                        qr_code = self._extract_qr_from_payload(create_resp.json())
-                except Exception:
-                    pass
+                for create_attempt in range(2):
+                    try:
+                        create_resp = await client.post(
+                            f"{self.base_url}/instance/create",
+                            json=create_payload,
+                            headers=self.headers,
+                        )
+                        if create_resp.status_code in (200, 201):
+                            qr_code = self._extract_qr_from_payload(create_resp.json())
+                            break
+                        if force_new and create_attempt == 0 and create_resp.status_code in (403, 409):
+                            logger.warning(
+                                "Instancia '%s' aún existente al recrear (status=%s); reintentando delete + create.",
+                                self.instance_name,
+                                create_resp.status_code,
+                            )
+                            await asyncio.sleep(1.0)
+                            try:
+                                await client.delete(
+                                    f"{self.base_url}/instance/delete/{self.instance_name}",
+                                    headers=self.headers,
+                                )
+                            except Exception:
+                                pass
+                            await asyncio.sleep(0.8)
+                            continue
+                        break
+                    except Exception:
+                        break
 
                 if qr_code:
                     return {"qr_code": qr_code, "state": "QR_READY"}
@@ -411,7 +490,7 @@ class WhatsAppService:
                 # Baileys puede tardar 1-3s tras crear la instancia en emitir el primer QR; reintentar brevemente
                 last_data: dict[str, Any] = {}
                 last_status = 500
-                for attempt in range(4):
+                for attempt in range(5):
                     if attempt > 0:
                         await asyncio.sleep(1.0)
                     response = await client.get(
@@ -428,7 +507,7 @@ class WhatsAppService:
                         state_hint = str(
                             last_data.get("instance", {}).get("state") or last_data.get("state") or ""
                         ).lower()
-                        if state_hint in _OPEN_STATES:
+                        if state_hint in _OPEN_STATES and not force_new:
                             return {"qr_code": None, "state": "open"}
 
                 # Si no se obtuvo QR y no habíamos forzado recreación limpia, forzar una vez
@@ -440,10 +519,6 @@ class WhatsAppService:
                     detail=f"Evolution API no devolvió código QR (status={last_status}, resp={last_data}). Intenta nuevamente.",
                 )
             except HTTPException:
-                raise
-            except Exception as e:
-                logger.exception("Error al comunicarse con Evolution API")
-                raise HTTPException(status_code=503, detail=f"Evolution API no disponible ({str(e)})")
                 raise
             except Exception as e:
                 logger.exception("Error al comunicarse con Evolution API")
