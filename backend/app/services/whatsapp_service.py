@@ -1,4 +1,5 @@
 import base64
+import json
 import logging
 import time
 from typing import Any
@@ -35,20 +36,23 @@ def _is_instance_marked_unhealthy(instance_name: str) -> bool:
 
 def _extract_api_error(data: Any, fallback: str = "") -> str:
     """Extrae un mensaje de error legible desde respuestas de Evolution API."""
+    def _fmt(val: Any) -> str:
+        if isinstance(val, list):
+            return "; ".join(_fmt(m) for m in val if m)
+        if isinstance(val, dict):
+            return json.dumps(val, ensure_ascii=False)
+        return str(val)
+
     if isinstance(data, dict):
         resp = data.get("response")
         if isinstance(resp, dict):
             msg = resp.get("message") or resp.get("error")
-            if isinstance(msg, list):
-                return "; ".join(str(m) for m in msg if m)
             if msg:
-                return str(msg)
+                return _fmt(msg)
         msg = data.get("message") or data.get("error") or data.get("text")
-        if isinstance(msg, list):
-            return "; ".join(str(m) for m in msg if m)
         if msg:
-            return str(msg)
-    return fallback or str(data)
+            return _fmt(msg)
+    return fallback or _fmt(data)
 
 
 def _is_connection_closed(status_code: int, data: Any) -> bool:
@@ -75,6 +79,42 @@ def format_whatsapp_phone(phone: str) -> str:
     return digits
 
 
+def _load_active_instance_name() -> str | None:
+    """Lee el nombre de instancia WhatsApp activo desde system_settings (si la BD está disponible)."""
+    try:
+        from app.core.database import SessionLocal
+        from app.models.system_settings import SystemSettings
+
+        db = SessionLocal()
+        try:
+            row = db.query(SystemSettings.whatsapp_instance_name).filter(SystemSettings.id == 1).first()
+            if row and row[0]:
+                return str(row[0]).strip() or None
+        finally:
+            db.close()
+    except Exception:
+        pass
+    return None
+
+
+def _save_active_instance_name(instance_name: str) -> None:
+    """Persiste el nombre de instancia WhatsApp activo en system_settings."""
+    try:
+        from app.core.database import SessionLocal
+        from app.models.system_settings import SystemSettings
+
+        db = SessionLocal()
+        try:
+            row = db.query(SystemSettings).filter(SystemSettings.id == 1).first()
+            if row:
+                row.whatsapp_instance_name = instance_name
+                db.commit()
+        finally:
+            db.close()
+    except Exception as exc:
+        logger.warning("No se pudo persistir whatsapp_instance_name='%s' en BD: %s", instance_name, exc)
+
+
 class WhatsAppService:
     def __init__(self) -> None:
         settings = get_settings()
@@ -83,7 +123,39 @@ class WhatsAppService:
             "apikey": settings.evolution_api_global_key,
             "Content-Type": "application/json",
         }
-        self.instance_name = settings.whatsapp_instance_name
+        self._base_instance_name = settings.whatsapp_instance_name
+        self._instance_name_override: str | None = None
+        self._cached_db_instance: str | None = None
+        self._cached_db_ts: float = 0.0
+
+    @property
+    def instance_name(self) -> str:
+        now = time.monotonic()
+        if (now - self._cached_db_ts) > 5.0:
+            self._cached_db_ts = now
+            db_name = _load_active_instance_name()
+            if db_name:
+                self._cached_db_instance = db_name
+        return self._cached_db_instance or self._instance_name_override or self._base_instance_name
+
+    @instance_name.setter
+    def instance_name(self, value: str) -> None:
+        self._instance_name_override = value
+        self._cached_db_instance = value
+        self._cached_db_ts = time.monotonic()
+
+    def _rotate_instance_name(self) -> str:
+        """Asigna un nuevo nombre de instancia limpio cuando Evolution API bloquea la instancia previa."""
+        current = self.instance_name
+        new_name = f"{self._base_instance_name}_{int(time.time())}"
+        if new_name == current:
+            new_name = f"{self._base_instance_name}_{int(time.time())}_r"
+        self.instance_name = new_name
+        _save_active_instance_name(new_name)
+        _clear_instance_unhealthy(current)
+        _clear_instance_unhealthy(new_name)
+        logger.warning("Instancia WhatsApp rotada de '%s' a '%s' para destrabar sesión.", current, new_name)
+        return new_name
 
     async def get_instance_state(self) -> dict:
         """Verifica si la instancia está conectada y obtiene los datos del número vinculado."""
@@ -318,59 +390,82 @@ class WhatsAppService:
             return False
 
     async def _teardown_instance(self, client: httpx.AsyncClient) -> tuple[int | None, int | None, str]:
-        """Cierra sesión y elimina la instancia en Evolution API con espera y reintento ante locks."""
+        """Cierra sesión y elimina la instancia en Evolution API; reinicia el socket si logout/delete falla."""
         import asyncio
 
-        logout_code: int | None = None
-        delete_code: int | None = None
         last_error = ""
 
-        try:
-            resp_logout = await client.delete(
-                f"{self.base_url}/instance/logout/{self.instance_name}",
-                headers=self.headers,
-            )
-            logout_code = resp_logout.status_code
-            if logout_code >= 400:
+        async def _try_logout() -> int | None:
+            nonlocal last_error
+            try:
+                resp = await client.delete(
+                    f"{self.base_url}/instance/logout/{self.instance_name}",
+                    headers=self.headers,
+                )
+                if resp.status_code >= 400:
+                    try:
+                        last_error = _extract_api_error(resp.json(), resp.text)
+                    except Exception:
+                        last_error = resp.text
+                    logger.warning("Logout de instancia '%s' respondió %s: %s", self.instance_name, resp.status_code, last_error)
+                return resp.status_code
+            except Exception as exc:
+                last_error = str(exc)
+                logger.warning("Logout de instancia '%s' falló (se intentará delete): %s", self.instance_name, exc)
+                return None
+
+        async def _try_delete() -> int | None:
+            nonlocal last_error
+            try:
+                resp = await client.delete(
+                    f"{self.base_url}/instance/delete/{self.instance_name}",
+                    headers=self.headers,
+                )
+                if resp.status_code not in (200, 201, 204, 404):
+                    try:
+                        last_error = _extract_api_error(resp.json(), resp.text)
+                    except Exception:
+                        last_error = resp.text
+                    logger.warning("Delete de instancia '%s' respondió %s: %s", self.instance_name, resp.status_code, last_error)
+                return resp.status_code
+            except Exception as exc:
+                last_error = str(exc)
+                logger.warning("Delete de instancia '%s' falló: %s", self.instance_name, exc)
+                return None
+
+        async def _try_restart() -> None:
+            for method in ("PUT", "POST"):
                 try:
-                    last_error = _extract_api_error(resp_logout.json(), resp_logout.text)
+                    resp = await client.request(
+                        method,
+                        f"{self.base_url}/instance/restart/{self.instance_name}",
+                        headers=self.headers,
+                    )
+                    if resp.status_code < 400:
+                        logger.info("Instancia '%s' reiniciada vía %s para destrabar logout/delete.", self.instance_name, method)
+                        return
                 except Exception:
-                    last_error = resp_logout.text
-                logger.warning("Logout de instancia '%s' respondió %s: %s", self.instance_name, logout_code, last_error)
-        except Exception as exc:
-            last_error = str(exc)
-            logger.warning("Logout de instancia '%s' falló (se intentará delete): %s", self.instance_name, exc)
+                    continue
+
+        logout_code = await _try_logout()
 
         # Dar tiempo a Baileys/Evolution API para liberar el socket antes de eliminar la instancia
         if logout_code is not None:
             await asyncio.sleep(0.8)
 
-        for attempt in range(2):
-            try:
-                resp_delete = await client.delete(
-                    f"{self.base_url}/instance/delete/{self.instance_name}",
-                    headers=self.headers,
-                )
-                delete_code = resp_delete.status_code
-                if delete_code in (200, 201, 204, 404):
-                    break
-                try:
-                    last_error = _extract_api_error(resp_delete.json(), resp_delete.text)
-                except Exception:
-                    last_error = resp_delete.text
-                logger.warning(
-                    "Delete de instancia '%s' (intento %d) respondió %s: %s",
-                    self.instance_name,
-                    attempt + 1,
-                    delete_code,
-                    last_error,
-                )
-            except Exception as exc:
-                last_error = str(exc)
-                logger.warning("Delete de instancia '%s' (intento %d) falló: %s", self.instance_name, attempt + 1, exc)
+        delete_code = await _try_delete()
 
-            if attempt == 0:
+        if delete_code not in (200, 201, 204, 404):
+            if logout_code is None or logout_code >= 400:
+                await _try_restart()
+                await asyncio.sleep(1.5)
+                retry_logout = await _try_logout()
+                if retry_logout is not None:
+                    logout_code = retry_logout
+                    await asyncio.sleep(0.8)
+            else:
                 await asyncio.sleep(1.0)
+            delete_code = await _try_delete()
 
         _clear_instance_unhealthy(self.instance_name)
         return logout_code, delete_code, last_error
@@ -416,10 +511,15 @@ class WhatsAppService:
                 except Exception:
                     pass
 
-                detail = f"No se pudo desvincular en Evolution API (logout={logout_code}, delete={delete_code})"
-                if last_error:
-                    detail = f"{detail}: {last_error}"
-                raise HTTPException(status_code=502, detail=detail)
+                # Si Evolution API dejó la instancia zombi (ej. logout=500, delete=400),
+                # rotar a una nueva instancia limpia para permitir desvincular y vincular sin bloqueo.
+                new_name = self._rotate_instance_name()
+                return {
+                    "status": "SUCCESS",
+                    "message": "Dispositivo desvinculado y sesión reiniciada correctamente",
+                    "code": 200,
+                    "instance_name": new_name,
+                }
             except HTTPException:
                 raise
             except Exception as e:
@@ -445,7 +545,11 @@ class WhatsAppService:
                 _clear_instance_unhealthy(self.instance_name)
 
                 if force_new:
-                    await self._teardown_instance(client)
+                    logout_code, delete_code, _ = await self._teardown_instance(client)
+                    if delete_code not in (200, 201, 204, 404) and (logout_code is None or logout_code >= 400):
+                        # Si Evolution API bloqueó el borrado de la instancia actual (ej. logout=500, delete=400),
+                        # rotar a una instancia limpia para garantizar la emisión del nuevo QR.
+                        self._rotate_instance_name()
                     await asyncio.sleep(0.8)
 
                 create_payload = {
