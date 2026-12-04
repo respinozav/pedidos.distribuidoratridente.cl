@@ -229,10 +229,12 @@ def test_logout_retries_delete_after_transient_error() -> None:
     mock_async = MagicMock()
     mock_async.__aenter__ = AsyncMock(return_value=mock_async)
     mock_async.__aexit__ = AsyncMock(return_value=None)
+    mock_async.request = AsyncMock(return_value=_mock_response(200, {"restarted": True}))
     mock_async.delete = AsyncMock(
         side_effect=[
             _mock_response(500, {"error": "socket busy"}),
-            _mock_response(500, {"error": "still closing"}),
+            _mock_response(400, {"error": "still connected"}),
+            _mock_response(200, {"loggedOut": True}),
             _mock_response(200, {"deleted": True}),
         ]
     )
@@ -244,7 +246,8 @@ def test_logout_retries_delete_after_transient_error() -> None:
         res = asyncio.run(svc.logout_instance())
 
     assert res["status"] == "SUCCESS"
-    assert mock_async.delete.call_count == 3
+    mock_async.request.assert_called_once()
+    assert mock_async.delete.call_count == 4
 
 
 def test_logout_succeeds_when_connection_state_already_closed() -> None:
@@ -252,11 +255,13 @@ def test_logout_succeeds_when_connection_state_already_closed() -> None:
     mock_async = MagicMock()
     mock_async.__aenter__ = AsyncMock(return_value=mock_async)
     mock_async.__aexit__ = AsyncMock(return_value=None)
+    mock_async.request = AsyncMock(return_value=_mock_response(200, {}))
     mock_async.delete = AsyncMock(
         side_effect=[
-            _mock_response(500, {"error": "logout failed"}),
-            _mock_response(500, {"error": "delete failed 1"}),
-            _mock_response(500, {"error": "delete failed 2"}),
+            _mock_response(500, {"error": "logout failed 1"}),
+            _mock_response(400, {"error": "delete failed 1"}),
+            _mock_response(500, {"error": "logout failed 2"}),
+            _mock_response(400, {"error": "delete failed 2"}),
         ]
     )
     mock_async.get = AsyncMock(return_value=_mock_response(200, {"instance": {"state": "close"}}))
@@ -293,3 +298,65 @@ def test_force_qr_retries_create_when_instance_already_exists() -> None:
     assert qr_res["state"] == "QR_READY"
     assert qr_res["qr_code"] == "data:image/png;base64,RETRYQR"
     assert mock_async.post.call_count == 2
+
+
+def test_logout_rotates_instance_when_evolution_blocks_delete() -> None:
+    svc = WhatsAppService()
+    original_name = svc.instance_name
+    mock_async = MagicMock()
+    mock_async.__aenter__ = AsyncMock(return_value=mock_async)
+    mock_async.__aexit__ = AsyncMock(return_value=None)
+    mock_async.request = AsyncMock(return_value=_mock_response(500, {"error": "restart failed"}))
+    mock_async.delete = AsyncMock(
+        side_effect=[
+            _mock_response(500, {"response": {"message": "[object Object]"}}),
+            _mock_response(400, {"response": {"message": "[object Object]"}}),
+            _mock_response(500, {"response": {"message": "[object Object]"}}),
+            _mock_response(400, {"response": {"message": "[object Object]"}}),
+        ]
+    )
+    mock_async.get = AsyncMock(return_value=_mock_response(200, {"instance": {"state": "open"}}))
+
+    with (
+        patch("app.services.whatsapp_service.httpx.AsyncClient", return_value=mock_async),
+        patch("app.services.whatsapp_service._load_active_instance_name", return_value=None),
+        patch("app.services.whatsapp_service._save_active_instance_name") as mock_save,
+        patch("asyncio.sleep", new=AsyncMock()),
+    ):
+        res = asyncio.run(svc.logout_instance())
+
+    assert res["status"] == "SUCCESS"
+    assert svc.instance_name != original_name
+    assert svc.instance_name.startswith(f"{original_name}_")
+    mock_save.assert_called_once_with(svc.instance_name)
+
+
+def test_force_qr_rotates_instance_when_teardown_blocked() -> None:
+    svc = WhatsAppService()
+    original_name = svc.instance_name
+    mock_async = MagicMock()
+    mock_async.__aenter__ = AsyncMock(return_value=mock_async)
+    mock_async.__aexit__ = AsyncMock(return_value=None)
+    mock_async.request = AsyncMock(return_value=_mock_response(500, {}))
+    mock_async.delete = AsyncMock(
+        side_effect=[
+            _mock_response(500, {"error": "logout blocked"}),
+            _mock_response(400, {"error": "delete blocked"}),
+            _mock_response(500, {"error": "logout blocked"}),
+            _mock_response(400, {"error": "delete blocked"}),
+        ]
+    )
+    mock_async.post = AsyncMock(return_value=_mock_response(201, {"qrcode": {"base64": "data:image/png;base64,FRESHQR"}}))
+
+    with (
+        patch("app.services.whatsapp_service.httpx.AsyncClient", return_value=mock_async),
+        patch("app.services.whatsapp_service._load_active_instance_name", return_value=None),
+        patch("app.services.whatsapp_service._save_active_instance_name") as mock_save,
+        patch("asyncio.sleep", new=AsyncMock()),
+    ):
+        qr_res = asyncio.run(svc.create_and_get_qr(force_new=True))
+
+    assert qr_res["state"] == "QR_READY"
+    assert qr_res["qr_code"] == "data:image/png;base64,FRESHQR"
+    assert svc.instance_name != original_name
+    mock_save.assert_called_once_with(svc.instance_name)
