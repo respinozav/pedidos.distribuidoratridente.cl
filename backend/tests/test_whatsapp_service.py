@@ -328,7 +328,7 @@ def test_logout_rotates_instance_when_evolution_blocks_delete() -> None:
     assert res["status"] == "SUCCESS"
     assert svc.instance_name != original_name
     assert svc.instance_name.startswith(f"{original_name}_")
-    mock_save.assert_called_once_with(svc.instance_name)
+    mock_save.assert_called_once_with(svc.instance_name, original_name)
 
 
 def test_force_qr_rotates_instance_when_teardown_blocked() -> None:
@@ -359,4 +359,4 @@ def test_force_qr_rotates_instance_when_teardown_blocked() -> None:
     assert qr_res["state"] == "QR_READY"
     assert qr_res["qr_code"] == "data:image/png;base64,FRESHQR"
     assert svc.instance_name != original_name
-    mock_save.assert_called_once_with(svc.instance_name)
+    mock_save.assert_called_once_with(svc.instance_name, original_name)
