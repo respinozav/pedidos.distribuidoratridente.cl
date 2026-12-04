@@ -229,10 +229,12 @@ def test_logout_retries_delete_after_transient_error() -> None:
     mock_async = MagicMock()
     mock_async.__aenter__ = AsyncMock(return_value=mock_async)
     mock_async.__aexit__ = AsyncMock(return_value=None)
+    mock_async.request = AsyncMock(return_value=_mock_response(200, {"restarted": True}))
     mock_async.delete = AsyncMock(
         side_effect=[
             _mock_response(500, {"error": "socket busy"}),
-            _mock_response(500, {"error": "still closing"}),
+            _mock_response(400, {"error": "still connected"}),
+            _mock_response(200, {"loggedOut": True}),
             _mock_response(200, {"deleted": True}),
         ]
     )
@@ -244,7 +246,8 @@ def test_logout_retries_delete_after_transient_error() -> None:
         res = asyncio.run(svc.logout_instance())
 
     assert res["status"] == "SUCCESS"
-    assert mock_async.delete.call_count == 3
+    mock_async.request.assert_called_once()
+    assert mock_async.delete.call_count == 4
 
 
 def test_logout_succeeds_when_connection_state_already_closed() -> None:
@@ -252,11 +255,13 @@ def test_logout_succeeds_when_connection_state_already_closed() -> None:
     mock_async = MagicMock()
     mock_async.__aenter__ = AsyncMock(return_value=mock_async)
     mock_async.__aexit__ = AsyncMock(return_value=None)
+    mock_async.request = AsyncMock(return_value=_mock_response(200, {}))
     mock_async.delete = AsyncMock(
         side_effect=[
-            _mock_response(500, {"error": "logout failed"}),
-            _mock_response(500, {"error": "delete failed 1"}),
-            _mock_response(500, {"error": "delete failed 2"}),
+            _mock_response(500, {"error": "logout failed 1"}),
+            _mock_response(400, {"error": "delete failed 1"}),
+            _mock_response(500, {"error": "logout failed 2"}),
+            _mock_response(400, {"error": "delete failed 2"}),
         ]
     )
     mock_async.get = AsyncMock(return_value=_mock_response(200, {"instance": {"state": "close"}}))
