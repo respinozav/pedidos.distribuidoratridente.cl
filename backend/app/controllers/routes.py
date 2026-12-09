@@ -179,6 +179,12 @@ from app.services.notifications import (
 )
 
 from app.services.defontana_service import DefontanaService
+from app.services.defontana_credit_sync import (
+    create_client_with_credit,
+    get_payment_conditions,
+    sync_client_credit_days,
+    update_client_with_credit,
+)
 from app.services.ordering import OrderService
 from app.services.pricing import customer_product_box_price, customer_product_price
 from app.services.catalog import build_full_catalog_pdf, build_public_catalog_pdf, invalidate_catalog_cache
@@ -1360,25 +1366,75 @@ def list_customers(
     return list(database.scalars(stmt))
 
 
+def _build_customer_output_with_credit_sync(
+    entity: Cliente,
+    database: DatabaseSession,
+    should_sync: bool,
+) -> CustomerOutput:
+    output = CustomerOutput.model_validate(entity, from_attributes=True)
+    if not should_sync:
+        return output
+
+    try:
+        defontana = DefontanaService()
+        if not defontana.is_configured():
+            return output
+
+        principal_dir = database.scalar(
+            select(Direccion)
+            .where(Direccion.cliente_id == entity.id, Direccion.activo.is_(True))
+            .order_by(Direccion.principal.desc(), Direccion.created_at.asc())
+            .limit(1)
+        )
+        ok, cond_code, msg = sync_client_credit_days(defontana, entity, principal_dir)
+        output.defontana_credito_sync = ok
+        output.defontana_credito_condicion = cond_code
+        output.defontana_credito_mensaje = msg or None
+    except Exception as exc:
+        logger.warning("No se pudo sincronizar días de crédito para cliente %s en Defontana: %s", entity.id, exc)
+        output.defontana_credito_sync = False
+        output.defontana_credito_condicion = None
+        output.defontana_credito_mensaje = (
+            "Cliente guardado localmente, pero ocurrió un error al sincronizar los días de crédito con Defontana."
+        )
+    return output
+
+
 @router.post("/clientes", response_model=CustomerOutput, status_code=status.HTTP_201_CREATED, tags=["Clientes"])
-def create_customer(payload: CustomerCreate, database: DatabaseSession, _: AdminOrVendedorUser) -> Cliente:
+def create_customer(payload: CustomerCreate, database: DatabaseSession, _: AdminOrVendedorUser) -> CustomerOutput:
     values = payload.model_dump(exclude={"password"})
     entity = Repository(Cliente, database).add(Cliente(**values, password_hash=hash_password(payload.password)))
     database.commit()
-    return entity
+    database.refresh(entity)
+    should_sync = int(entity.dias_credito or 0) > 0
+    return _build_customer_output_with_credit_sync(entity, database, should_sync=should_sync)
 
 
 @router.put("/clientes/{customer_id}", response_model=CustomerOutput, tags=["Clientes"])
-def update_customer(customer_id: UUID, payload: CustomerUpdate, database: DatabaseSession, _: AdminOrVendedorUser) -> Cliente:
+def update_customer(customer_id: UUID, payload: CustomerUpdate, database: DatabaseSession, _: AdminOrVendedorUser) -> CustomerOutput:
     entity = Repository(Cliente, database).get(customer_id)
     if not entity or entity.eliminado_at:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Cliente no encontrado")
+    previous_dias_credito = int(entity.dias_credito or 0)
     values = payload.model_dump(exclude={"password"})
     if payload.password:
         values["password_hash"] = hash_password(payload.password)
     Repository(Cliente, database).update(entity, values)
     database.commit()
-    return entity
+    database.refresh(entity)
+    new_dias_credito = int(entity.dias_credito or 0)
+    should_sync = new_dias_credito != previous_dias_credito
+    return _build_customer_output_with_credit_sync(entity, database, should_sync=should_sync)
+
+
+@router.get("/admin/defontana/payment-conditions", tags=["Defontana"])
+def list_defontana_payment_conditions(_: AdminOrVendedorUser):
+    """Lista las condiciones de pago/crédito configuradas en Defontana ERP."""
+    service = DefontanaService()
+    if not service.is_configured():
+        return {"configured": False, "items": []}
+    items = get_payment_conditions(service)
+    return {"configured": True, "items": items}
 
 
 @router.post("/clientes/{customer_id}/direcciones", response_model=AddressOutput, status_code=status.HTTP_201_CREATED, tags=["Clientes"])
@@ -1401,9 +1457,9 @@ def add_address(customer_id: UUID, payload: AddressInput, database: DatabaseSess
         if defontana.is_configured() and customer.rut:
             client_data = defontana.resolve_client(customer.rut)
             if client_data:
-                defontana.update_client(customer, entity, client_data=client_data)
+                update_client_with_credit(defontana, customer, entity, client_data=client_data)
             else:
-                defontana.create_client(customer, entity)
+                create_client_with_credit(defontana, customer, entity)
     except Exception as exc:
         logger.warning("No se pudo sincronizar proactivamente dirección agregada para cliente %s en Defontana: %s", customer.rut, exc)
     return entity
