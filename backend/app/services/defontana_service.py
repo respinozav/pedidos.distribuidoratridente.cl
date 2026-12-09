@@ -1,4 +1,5 @@
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -220,9 +221,95 @@ class DefontanaService:
             except Exception as e:
                 logger.warning("Error buscando cliente con RUT %s en Defontana: %s", code, e)
 
-    def create_client(self, cliente: Any, direccion: Any = None) -> dict[str, Any] | None:
+    def get_payment_conditions(self) -> list[dict[str, Any]]:
+        """Obtiene las condiciones de pago configuradas en Defontana (GET /api/Sale/GetPaymentConditions)."""
+        if not self.is_configured():
+            return []
+        url = f"{self.base_url}/api/Sale/GetPaymentConditions"
+        try:
+            headers = self._get_headers()
+            with httpx.Client(timeout=15.0) as client_http:
+                resp = client_http.get(url, headers=headers)
+                if resp.status_code == 401:
+                    headers["Authorization"] = f"Bearer {self.get_token(force_refresh=True)}"
+                    resp = client_http.get(url, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+            items = data.get("items") or []
+            return [item for item in items if isinstance(item, dict)]
+        except Exception as e:
+            logger.warning("Error obteniendo condiciones de pago desde Defontana: %s", e)
+            return []
+
+    @staticmethod
+    def _extract_condition_label_days(item: dict[str, Any]) -> set[int]:
+        days_set: set[int] = set()
+        for raw_field in (item.get("code"), item.get("name")):
+            if not raw_field:
+                continue
+            for match in re.findall(r"\d+", str(raw_field)):
+                try:
+                    days_set.add(int(match))
+                except ValueError:
+                    pass
+        return days_set
+
+    def resolve_payment_condition_id(self, dias_credito: int) -> tuple[str | None, list[dict[str, Any]]]:
         """
-        Registra un cliente en Defontana mediante POST /api/Sale/SaveClient.
+        Resuelve el código (`paymentConditionId`) en Defontana para una cantidad de días de crédito.
+        Retorna (code | None, lista_de_condiciones).
+        """
+        conditions = self.get_payment_conditions()
+        if not conditions:
+            return None, []
+
+        target_days = max(0, int(dias_credito or 0))
+        if target_days == 0:
+            for item in conditions:
+                code = str(item.get("code") or "").strip()
+                if not code:
+                    continue
+                cond_type = str(item.get("type") or "").strip().lower()
+                days_val = int(item.get("daysBetweenPayments") or 0)
+                if cond_type == "cash" or days_val == 0 or "contado" in code.lower():
+                    return code, conditions
+            return None, conditions
+
+        credit_items = [
+            item
+            for item in conditions
+            if str(item.get("code") or "").strip()
+            and str(item.get("type") or "").strip().lower() != "cash"
+            and "contado" not in str(item.get("code") or "").strip().lower()
+        ]
+
+        # 1. Coincidencia exacta tanto en días configurados como en número del nombre/código
+        for item in credit_items:
+            days_val = int(item.get("daysBetweenPayments") or 0)
+            if days_val == target_days and target_days in self._extract_condition_label_days(item):
+                return str(item["code"]).strip(), conditions
+
+        # 2. Coincidencia por número explícito en nombre o código (ej: "crédito 2" -> 2 días)
+        for item in credit_items:
+            if target_days in self._extract_condition_label_days(item):
+                return str(item["code"]).strip(), conditions
+
+        # 3. Coincidencia por daysBetweenPayments
+        for item in credit_items:
+            if int(item.get("daysBetweenPayments") or 0) == target_days:
+                return str(item["code"]).strip(), conditions
+
+        return None, conditions
+
+    def create_client(
+        self,
+        cliente: Any,
+        direccion: Any = None,
+        payment_condition_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        Registra un cliente en Defontana mediante POST /api/Sale/SaveClient
+        (o SaveClientExtended cuando se especifica payment_condition_id).
         Acepta un modelo Cliente (o dict/SimpleNamespace) y opcionalmente Direccion.
         Retorna los datos del cliente creado o None si la API falla.
         """
@@ -272,7 +359,13 @@ class DefontanaService:
         district = (district_str or "Santiago").strip()
         city = (city_str or district_str or "Santiago").strip()
 
-        payload = {
+        phone = (
+            getattr(cliente, "celular", None)
+            or (cliente.get("celular") if isinstance(cliente, dict) else None)
+            or ""
+        )
+
+        payload: dict[str, Any] = {
             "legalCode": rut_formatted,
             "fileid": rut_formatted,
             "name": str(name)[:100],
@@ -286,7 +379,17 @@ class DefontanaService:
             "customFields": [],
         }
 
-        url = f"{self.base_url}/api/Sale/SaveClient"
+        if payment_condition_id:
+            if phone:
+                payload["phone"] = str(phone)[:30]
+            payload["dataBilling"] = {
+                "sellerId": "VENDEDOR",
+                "shopId": "Local",
+                "paymentConditionId": str(payment_condition_id),
+            }
+            url = f"{self.base_url}/api/Sale/SaveClientExtended"
+        else:
+            url = f"{self.base_url}/api/Sale/SaveClient"
         try:
             headers = self._get_headers()
             with httpx.Client(timeout=20.0) as client_http:
@@ -314,12 +417,16 @@ class DefontanaService:
             logger.exception("Error al crear cliente con RUT %s en Defontana: %s", rut_formatted, e)
             return None
 
-    def update_client(self, cliente: Any, direccion: Any = None, client_data: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    def update_client(
+        self,
+        cliente: Any,
+        direccion: Any = None,
+        client_data: dict[str, Any] | None = None,
+        payment_condition_id: str | None = None,
+    ) -> dict[str, Any] | None:
         """
-        Actualiza los datos (especialmente la dirección de despacho y contacto) de un cliente en Defontana
-        mediante POST /api/Sale/UpdateClient.
-        Asegura que el maestro de clientes en Defontana tenga la dirección seleccionada en el pedido,
-        permitiendo que la Guía de Despacho (DTE 52) y Factura (DTE 33/34) se generen con dicha dirección.
+        Actualiza los datos (dirección de despacho, contacto y condición de pago/crédito) de un cliente
+        en Defontana mediante POST /api/Sale/UpdateClient.
         """
         if not cliente:
             return None
@@ -385,7 +492,7 @@ class DefontanaService:
         giro = (client_data.get("giro") if client_data else None) or "Particular"
         rubro_id = (client_data.get("rubroId") if client_data else None) or "1"
 
-        payload = {
+        payload: dict[str, Any] = {
             "legalCode": rut_formatted,
             "fileid": str(file_id),
             "name": str(name)[:100],
@@ -399,6 +506,25 @@ class DefontanaService:
             "rubroId": str(rubro_id),
             "customFields": [],
         }
+
+        data_billing: dict[str, Any] = {}
+        seller_id = (client_data.get("sellerID") if client_data else None) or None
+        shop_id = (client_data.get("localID") if client_data else None) or None
+        price_list_raw = client_data.get("priceList") if client_data else None
+        effective_payment = payment_condition_id or (client_data.get("paymentID") if client_data else None)
+        if seller_id:
+            data_billing["sellerId"] = str(seller_id)
+        if shop_id:
+            data_billing["shopId"] = str(shop_id)
+        if price_list_raw not in (None, ""):
+            try:
+                data_billing["priceListId"] = float(price_list_raw)
+            except (TypeError, ValueError):
+                pass
+        if effective_payment:
+            data_billing["paymentConditionId"] = str(effective_payment)
+        if data_billing:
+            payload["dataBilling"] = data_billing
 
         url = f"{self.base_url}/api/Sale/UpdateClient"
         try:
@@ -428,6 +554,87 @@ class DefontanaService:
         except Exception as e:
             logger.warning("Error al actualizar cliente con RUT %s en Defontana: %s", rut_formatted, e)
             return None
+
+    def sync_client_credit_days(
+        self,
+        cliente: Any,
+        direccion: Any = None,
+    ) -> tuple[bool, str | None, str]:
+        """
+        Sincroniza los días de crédito (`dias_credito`) de un cliente con su condición de pago
+        en Defontana (`dataBilling.paymentConditionId`).
+        Retorna (exito: bool, condicion_codigo: str | None, mensaje_usuario: str).
+        """
+        if not self.is_configured():
+            return True, None, ""
+
+        rut = getattr(cliente, "rut", None) or (cliente.get("rut") if isinstance(cliente, dict) else None)
+        dias_credito = max(0, int(getattr(cliente, "dias_credito", 0) or 0))
+        if not rut:
+            return (
+                False,
+                None,
+                "Cliente guardado, pero no tiene RUT registrado para sincronizar los días de crédito con Defontana.",
+            )
+
+        payment_code, conditions = self.resolve_payment_condition_id(dias_credito)
+        if not conditions:
+            return (
+                False,
+                None,
+                "Cliente guardado localmente, pero no se pudieron consultar las condiciones de pago en Defontana.",
+            )
+
+        if not payment_code:
+            available_labels = []
+            for cond in conditions:
+                code = str(cond.get("code") or "").strip()
+                days_set = sorted(self._extract_condition_label_days(cond))
+                if str(cond.get("type") or "").strip().lower() == "cash" or int(cond.get("daysBetweenPayments") or 0) == 0:
+                    available_labels.append("0d (Contado)")
+                elif days_set:
+                    available_labels.append(f"{days_set[0]}d ({code})")
+                elif cond.get("daysBetweenPayments") is not None:
+                    available_labels.append(f"{cond['daysBetweenPayments']}d ({code})")
+            avail_text = ", ".join(available_labels)
+            return (
+                False,
+                None,
+                f"Cliente guardado localmente, pero Defontana no tiene una condición de pago para {dias_credito} días (disponibles: {avail_text}).",
+            )
+
+        client_data = self.resolve_client(rut)
+        if client_data:
+            res = self.update_client(
+                cliente,
+                direccion,
+                client_data=client_data,
+                payment_condition_id=payment_code,
+            )
+            if res:
+                return (
+                    True,
+                    payment_code,
+                    f"Días de crédito ({dias_credito} d) sincronizados en Defontana ({payment_code}).",
+                )
+            return (
+                False,
+                payment_code,
+                f"Cliente guardado localmente, pero falló la actualización de días de crédito ({dias_credito} d) en Defontana.",
+            )
+
+        res = self.create_client(cliente, direccion, payment_condition_id=payment_code)
+        if res:
+            return (
+                True,
+                payment_code,
+                f"Cliente y días de crédito ({dias_credito} d) sincronizados en Defontana ({payment_code}).",
+            )
+        return (
+            False,
+            payment_code,
+            f"Cliente guardado localmente, pero no se pudo crear en Defontana con {dias_credito} días de crédito.",
+        )
 
     def resolve_product(self, code: str) -> dict[str, Any] | None:
         """Busca un producto por su código en Defontana."""

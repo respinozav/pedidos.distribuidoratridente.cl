@@ -166,6 +166,9 @@ class CustomerOutput(CustomerInput, ORMModel):
     id: UUID
     vendedor_id: UUID | None = None
     direcciones: list[AddressOutput] = []
+    defontana_credito_sync: bool | None = None
+    defontana_credito_condicion: str | None = None
+    defontana_credito_mensaje: str | None = None
 
 
 class CustomerPage(BaseModel):

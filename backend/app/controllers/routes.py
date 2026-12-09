@@ -1354,25 +1354,65 @@ def list_customers(
     return list(database.scalars(stmt))
 
 
+def _build_customer_output_with_credit_sync(
+    entity: Cliente,
+    database: DatabaseSession,
+    should_sync: bool,
+) -> CustomerOutput:
+    output = CustomerOutput.model_validate(entity, from_attributes=True)
+    if not should_sync:
+        return output
+
+    try:
+        defontana = DefontanaService()
+        if not defontana.is_configured():
+            return output
+
+        principal_dir = database.scalar(
+            select(Direccion)
+            .where(Direccion.cliente_id == entity.id, Direccion.activo.is_(True))
+            .order_by(Direccion.principal.desc(), Direccion.created_at.asc())
+            .limit(1)
+        )
+        ok, cond_code, msg = defontana.sync_client_credit_days(entity, principal_dir)
+        output.defontana_credito_sync = ok
+        output.defontana_credito_condicion = cond_code
+        output.defontana_credito_mensaje = msg or None
+    except Exception as exc:
+        logger.warning("No se pudo sincronizar días de crédito para cliente %s en Defontana: %s", entity.id, exc)
+        output.defontana_credito_sync = False
+        output.defontana_credito_condicion = None
+        output.defontana_credito_mensaje = (
+            "Cliente guardado localmente, pero ocurrió un error al sincronizar los días de crédito con Defontana."
+        )
+    return output
+
+
 @router.post("/clientes", response_model=CustomerOutput, status_code=status.HTTP_201_CREATED, tags=["Clientes"])
-def create_customer(payload: CustomerCreate, database: DatabaseSession, _: AdminOrVendedorUser) -> Cliente:
+def create_customer(payload: CustomerCreate, database: DatabaseSession, _: AdminOrVendedorUser) -> CustomerOutput:
     values = payload.model_dump(exclude={"password"})
     entity = Repository(Cliente, database).add(Cliente(**values, password_hash=hash_password(payload.password)))
     database.commit()
-    return entity
+    database.refresh(entity)
+    should_sync = int(entity.dias_credito or 0) > 0
+    return _build_customer_output_with_credit_sync(entity, database, should_sync=should_sync)
 
 
 @router.put("/clientes/{customer_id}", response_model=CustomerOutput, tags=["Clientes"])
-def update_customer(customer_id: UUID, payload: CustomerUpdate, database: DatabaseSession, _: AdminOrVendedorUser) -> Cliente:
+def update_customer(customer_id: UUID, payload: CustomerUpdate, database: DatabaseSession, _: AdminOrVendedorUser) -> CustomerOutput:
     entity = Repository(Cliente, database).get(customer_id)
     if not entity or entity.eliminado_at:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Cliente no encontrado")
+    previous_dias_credito = int(entity.dias_credito or 0)
     values = payload.model_dump(exclude={"password"})
     if payload.password:
         values["password_hash"] = hash_password(payload.password)
     Repository(Cliente, database).update(entity, values)
     database.commit()
-    return entity
+    database.refresh(entity)
+    new_dias_credito = int(entity.dias_credito or 0)
+    should_sync = new_dias_credito != previous_dias_credito
+    return _build_customer_output_with_credit_sync(entity, database, should_sync=should_sync)
 
 
 @router.post("/clientes/{customer_id}/direcciones", response_model=AddressOutput, status_code=status.HTTP_201_CREATED, tags=["Clientes"])
@@ -2009,6 +2049,16 @@ def get_defontana_connection_status(_: AdminUser):
     """Consulta el estado en vivo de la conexión con Defontana ERP."""
     service = DefontanaService()
     return service.test_connection()
+
+
+@router.get("/admin/defontana/payment-conditions", tags=["Defontana"])
+def list_defontana_payment_conditions(_: AdminOrVendedorUser):
+    """Lista las condiciones de pago/crédito configuradas en Defontana ERP."""
+    service = DefontanaService()
+    if not service.is_configured():
+        return {"configured": False, "items": []}
+    items = service.get_payment_conditions()
+    return {"configured": True, "items": items}
 
 
 def _serialize_publicidad(publicidad: Publicidad, customer: Cliente | None = None) -> PublicidadOutput:
