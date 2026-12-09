@@ -11,6 +11,12 @@ from uuid import uuid4
 from app.controllers.routes import create_customer, update_customer
 from app.models.entities import Cliente
 from app.schemas.dto import CustomerCreate, CustomerUpdate
+from app.services.defontana_credit_sync import (
+    create_client_with_credit,
+    resolve_payment_condition_id,
+    sync_client_credit_days,
+    update_client_with_credit,
+)
 from app.services.defontana_service import DefontanaService
 
 
@@ -27,15 +33,15 @@ SAMPLE_CONDITIONS = [
 
 def test_resolve_payment_condition_id_mapping() -> None:
     service = DefontanaService()
-    with patch.object(service, "get_payment_conditions", return_value=SAMPLE_CONDITIONS):
-        assert service.resolve_payment_condition_id(0)[0] == "Contado"
-        assert service.resolve_payment_condition_id(2)[0] == "crédito 2"
-        assert service.resolve_payment_condition_id(7)[0] == "crédito7"
-        assert service.resolve_payment_condition_id(10)[0] == "Credito10"
-        assert service.resolve_payment_condition_id(14)[0] == "Credito14"
-        assert service.resolve_payment_condition_id(15)[0] == "Credito15"
-        assert service.resolve_payment_condition_id(17)[0] == "Crédito17"
-        assert service.resolve_payment_condition_id(30)[0] is None
+    with patch("app.services.defontana_credit_sync.get_payment_conditions", return_value=SAMPLE_CONDITIONS):
+        assert resolve_payment_condition_id(service, 0)[0] == "Contado"
+        assert resolve_payment_condition_id(service, 2)[0] == "crédito 2"
+        assert resolve_payment_condition_id(service, 7)[0] == "crédito7"
+        assert resolve_payment_condition_id(service, 10)[0] == "Credito10"
+        assert resolve_payment_condition_id(service, 14)[0] == "Credito14"
+        assert resolve_payment_condition_id(service, 15)[0] == "Credito15"
+        assert resolve_payment_condition_id(service, 17)[0] == "Crédito17"
+        assert resolve_payment_condition_id(service, 30)[0] is None
 
 
 def test_update_and_create_client_send_databilling_payment_condition() -> None:
@@ -73,7 +79,9 @@ def test_update_and_create_client_send_databilling_payment_condition() -> None:
 
     with patch("httpx.Client.post", side_effect=mock_post), \
          patch.object(service, "get_token", return_value="fake-token"):
-        res_upd = service.update_client(cliente, None, client_data=existing_data, payment_condition_id="Credito15")
+        res_upd = update_client_with_credit(
+            service, cliente, None, client_data=existing_data, payment_condition_id="Credito15"
+        )
         assert res_upd is not None
         assert "/api/Sale/UpdateClient" in captured_calls[0]["url"]
         assert captured_calls[0]["json"]["dataBilling"] == {
@@ -83,7 +91,7 @@ def test_update_and_create_client_send_databilling_payment_condition() -> None:
             "paymentConditionId": "Credito15",
         }
 
-        res_create = service.create_client(cliente, None, payment_condition_id="crédito7")
+        res_create = create_client_with_credit(service, cliente, None, payment_condition_id="crédito7")
         assert res_create is not None
         assert "/api/Sale/SaveClientExtended" in captured_calls[1]["url"]
         assert captured_calls[1]["json"]["dataBilling"]["paymentConditionId"] == "crédito7"
@@ -92,23 +100,23 @@ def test_update_and_create_client_send_databilling_payment_condition() -> None:
 def test_sync_client_credit_days_handles_existing_missing_and_no_rut() -> None:
     service = DefontanaService()
     with patch.object(service, "is_configured", return_value=True), \
-         patch.object(service, "get_payment_conditions", return_value=SAMPLE_CONDITIONS):
+         patch("app.services.defontana_credit_sync.get_payment_conditions", return_value=SAMPLE_CONDITIONS):
         no_rut_cli = SimpleNamespace(rut=None, nombre="Sin Rut", dias_credito=7)
-        ok, cond, msg = service.sync_client_credit_days(no_rut_cli)
+        ok, cond, msg = sync_client_credit_days(service, no_rut_cli)
         assert ok is False
         assert cond is None
         assert "RUT" in msg
 
         unsupported_cli = SimpleNamespace(rut="77.673.176-5", nombre="Con Rut", dias_credito=45)
-        ok2, cond2, msg2 = service.sync_client_credit_days(unsupported_cli)
+        ok2, cond2, msg2 = sync_client_credit_days(service, unsupported_cli)
         assert ok2 is False
         assert cond2 is None
         assert "45" in msg2
 
         existing_cli = SimpleNamespace(rut="77.673.176-5", nombre="Con Rut", dias_credito=15)
         with patch.object(service, "resolve_client", return_value={"fileID": "77.673.176-5", "paymentID": "Contado"}), \
-             patch.object(service, "update_client", return_value={"success": True}) as mock_upd:
-            ok3, cond3, msg3 = service.sync_client_credit_days(existing_cli)
+             patch("app.services.defontana_credit_sync.update_client_with_credit", return_value={"success": True}) as mock_upd:
+            ok3, cond3, msg3 = sync_client_credit_days(service, existing_cli)
             assert ok3 is True
             assert cond3 == "Credito15"
             assert "Defontana" in msg3
@@ -118,7 +126,6 @@ def test_sync_client_credit_days_handles_existing_missing_and_no_rut() -> None:
 def test_create_and_update_customer_endpoints_report_credit_sync() -> None:
     fake_admin = SimpleNamespace(id=uuid4(), nombre="Admin")
 
-    # 1. create_customer con dias_credito > 0 sincroniza y retorna mensaje
     mock_db = MagicMock()
     mock_db.scalar.return_value = None
     created_entity = Cliente(
@@ -134,10 +141,11 @@ def test_create_and_update_customer_endpoints_report_credit_sync() -> None:
     created_entity.direcciones = []
 
     with patch("app.controllers.routes.Repository") as MockRepo, \
-         patch("app.controllers.routes.DefontanaService") as MockDefontana:
+         patch("app.controllers.routes.DefontanaService") as MockDefontana, \
+         patch("app.controllers.routes.sync_client_credit_days") as mock_sync:
         MockRepo.return_value.add.return_value = created_entity
         MockDefontana.return_value.is_configured.return_value = True
-        MockDefontana.return_value.sync_client_credit_days.return_value = (
+        mock_sync.return_value = (
             True,
             "Credito15",
             "Días de crédito (15 d) sincronizados en Defontana (Credito15).",
@@ -157,7 +165,6 @@ def test_create_and_update_customer_endpoints_report_credit_sync() -> None:
         assert out.defontana_credito_condicion == "Credito15"
         assert "Defontana" in (out.defontana_credito_mensaje or "")
 
-    # 2. update_customer cambiando dias_credito (0 -> 7) sincroniza y retorna aviso
     existing_entity = Cliente(
         id=uuid4(),
         rut="77.673.176-5",
@@ -177,11 +184,12 @@ def test_create_and_update_customer_endpoints_report_credit_sync() -> None:
         return entity
 
     with patch("app.controllers.routes.Repository") as MockRepo, \
-         patch("app.controllers.routes.DefontanaService") as MockDefontana:
+         patch("app.controllers.routes.DefontanaService") as MockDefontana, \
+         patch("app.controllers.routes.sync_client_credit_days") as mock_sync:
         MockRepo.return_value.get.return_value = existing_entity
         MockRepo.return_value.update.side_effect = fake_update
         MockDefontana.return_value.is_configured.return_value = True
-        MockDefontana.return_value.sync_client_credit_days.return_value = (
+        mock_sync.return_value = (
             True,
             "crédito7",
             "Días de crédito (7 d) sincronizados en Defontana (crédito7).",
@@ -200,9 +208,8 @@ def test_create_and_update_customer_endpoints_report_credit_sync() -> None:
         assert out2.defontana_credito_condicion == "crédito7"
         assert "7 d" in (out2.defontana_credito_mensaje or "")
 
-    # 3. update_customer sin cambiar dias_credito no dispara sync de crédito
     with patch("app.controllers.routes.Repository") as MockRepo, \
-         patch("app.controllers.routes.DefontanaService") as MockDefontana:
+         patch("app.controllers.routes.sync_client_credit_days") as mock_sync:
         MockRepo.return_value.get.return_value = existing_entity
         MockRepo.return_value.update.side_effect = fake_update
 
@@ -216,7 +223,7 @@ def test_create_and_update_customer_endpoints_report_credit_sync() -> None:
         )
         out3 = update_customer(customer_id=existing_entity.id, payload=upd_same, database=mock_db, _=fake_admin)
         assert out3.defontana_credito_sync is None
-        MockDefontana.return_value.sync_client_credit_days.assert_not_called()
+        mock_sync.assert_not_called()
 
 
 if __name__ == "__main__":

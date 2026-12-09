@@ -174,6 +174,12 @@ from app.services.notifications import (
 )
 
 from app.services.defontana_service import DefontanaService
+from app.services.defontana_credit_sync import (
+    create_client_with_credit,
+    get_payment_conditions,
+    sync_client_credit_days,
+    update_client_with_credit,
+)
 from app.services.ordering import OrderService
 from app.services.pricing import customer_product_box_price, customer_product_price
 from app.services.catalog import build_full_catalog_pdf, build_public_catalog_pdf, invalidate_catalog_cache
@@ -1374,7 +1380,7 @@ def _build_customer_output_with_credit_sync(
             .order_by(Direccion.principal.desc(), Direccion.created_at.asc())
             .limit(1)
         )
-        ok, cond_code, msg = defontana.sync_client_credit_days(entity, principal_dir)
+        ok, cond_code, msg = sync_client_credit_days(defontana, entity, principal_dir)
         output.defontana_credito_sync = ok
         output.defontana_credito_condicion = cond_code
         output.defontana_credito_mensaje = msg or None
@@ -1415,6 +1421,16 @@ def update_customer(customer_id: UUID, payload: CustomerUpdate, database: Databa
     return _build_customer_output_with_credit_sync(entity, database, should_sync=should_sync)
 
 
+@router.get("/admin/defontana/payment-conditions", tags=["Defontana"])
+def list_defontana_payment_conditions(_: AdminOrVendedorUser):
+    """Lista las condiciones de pago/crédito configuradas en Defontana ERP."""
+    service = DefontanaService()
+    if not service.is_configured():
+        return {"configured": False, "items": []}
+    items = get_payment_conditions(service)
+    return {"configured": True, "items": items}
+
+
 @router.post("/clientes/{customer_id}/direcciones", response_model=AddressOutput, status_code=status.HTTP_201_CREATED, tags=["Clientes"])
 def add_address(customer_id: UUID, payload: AddressInput, database: DatabaseSession, _: AdminOrVendedorUser) -> Direccion:
     customer = database.get(Cliente, customer_id)
@@ -1435,9 +1451,9 @@ def add_address(customer_id: UUID, payload: AddressInput, database: DatabaseSess
         if defontana.is_configured() and customer.rut:
             client_data = defontana.resolve_client(customer.rut)
             if client_data:
-                defontana.update_client(customer, entity, client_data=client_data)
+                update_client_with_credit(defontana, customer, entity, client_data=client_data)
             else:
-                defontana.create_client(customer, entity)
+                create_client_with_credit(defontana, customer, entity)
     except Exception as exc:
         logger.warning("No se pudo sincronizar proactivamente dirección agregada para cliente %s en Defontana: %s", customer.rut, exc)
     return entity
@@ -2049,16 +2065,6 @@ def get_defontana_connection_status(_: AdminUser):
     """Consulta el estado en vivo de la conexión con Defontana ERP."""
     service = DefontanaService()
     return service.test_connection()
-
-
-@router.get("/admin/defontana/payment-conditions", tags=["Defontana"])
-def list_defontana_payment_conditions(_: AdminOrVendedorUser):
-    """Lista las condiciones de pago/crédito configuradas en Defontana ERP."""
-    service = DefontanaService()
-    if not service.is_configured():
-        return {"configured": False, "items": []}
-    items = service.get_payment_conditions()
-    return {"configured": True, "items": items}
 
 
 def _serialize_publicidad(publicidad: Publicidad, customer: Cliente | None = None) -> PublicidadOutput:
