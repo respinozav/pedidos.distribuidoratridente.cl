@@ -286,6 +286,15 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
     setCartItems((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const toggleProductoEnBorrador = (prod) => {
+    const exists = cartItems.some((item) => item.id === prod.id);
+    if (exists) {
+      setCartItems((prev) => prev.filter((item) => item.id !== prod.id));
+    } else {
+      agregarProductoAlBorrador(prod, 1, "unidad");
+    }
+  };
+
   // Búsqueda manual de productos por nombre o código (multi-token sin tildes)
   const manualSearchResults = useMemo(() => {
     const raw = manualSearch.trim();
@@ -301,7 +310,7 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
         const haystack = `${codeNorm} ${nameNorm}`;
         return tokens.every((tok) => haystack.includes(tok));
       })
-      .slice(0, 12);
+      .slice(0, 25);
   }, [manualSearch, catalogProducts]);
 
   // Búsqueda remota complementaria de clientes
@@ -689,6 +698,11 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
                   placeholder="Buscar producto por nombre o código para agregar..."
                   value={manualSearch}
                   onChange={(e) => setManualSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setManualSearch("");
+                    }
+                  }}
                 />
                 {manualSearch && (
                   <button
@@ -705,41 +719,76 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
               {manualSearchResults.length > 0 && (
                 <div
                   className="dropdown-menu show w-100 position-absolute shadow mt-1 p-0"
-                  style={{ maxHeight: "280px", overflowY: "auto", zIndex: 1070 }}
+                  style={{ maxHeight: "300px", overflowY: "auto", zIndex: 1070 }}
                 >
+                  <div className="d-flex justify-content-between align-items-center px-3 py-1 bg-light border-bottom small text-secondary sticky-top">
+                    <span>Marca el check para agregar/quitar sin cerrar la búsqueda</span>
+                    <button
+                      type="button"
+                      className="btn btn-link btn-sm p-0 text-decoration-none"
+                      onClick={() => setManualSearch("")}
+                    >
+                      Cerrar
+                    </button>
+                  </div>
                   {manualSearchResults.map((prod) => {
                     const hasBox = Boolean(prod.tiene_caja && Number(prod.cantidad_caja) >= 1);
                     const unitPrice = getProductUnitPrice(prod);
                     const boxPrice = hasBox ? getProductBoxPrice(prod) : null;
+                    const cartLinesForProd = cartItems.filter((item) => item.id === prod.id);
+                    const isInCart = cartLinesForProd.length > 0;
+                    const totalQtyInCart = cartLinesForProd.reduce((sum, item) => sum + item.cantidad, 0);
                     return (
                       <div
                         key={prod.id}
-                        className="d-flex flex-wrap justify-content-between align-items-center gap-2 px-3 py-2 border-bottom bg-white"
+                        className="d-flex flex-wrap justify-content-between align-items-center gap-2 px-3 py-2 border-bottom"
+                        style={{ backgroundColor: isInCart ? "#f0fdf4" : "#ffffff" }}
                       >
-                        <div style={{ minWidth: "220px", flex: "1 1 260px" }}>
-                          <div className="d-flex align-items-center gap-2">
-                            <span className="badge bg-light text-secondary border" style={{ fontSize: "0.72rem" }}>
-                              {prod.codigo}
-                            </span>
-                            <strong className="text-dark" style={{ fontSize: "0.9rem" }}>
-                              {prod.nombre}
-                            </strong>
-                          </div>
-                          <div className="d-flex flex-wrap align-items-center gap-2 mt-1 small text-secondary">
-                            <span>Stock: <strong>{prod.cantidad}</strong></span>
-                            <span>·</span>
-                            <span>Unidad: <strong>{money.format(unitPrice)}</strong></span>
-                            {hasBox && (
-                              <>
-                                <span>·</span>
-                                <span>
-                                  Caja x{prod.cantidad_caja}: <strong>{money.format(boxPrice)}</strong>
+                        <div className="d-flex align-items-start gap-2" style={{ minWidth: "220px", flex: "1 1 260px" }}>
+                          <input
+                            type="checkbox"
+                            className="form-check-input mt-1 flex-shrink-0"
+                            style={{ width: "18px", height: "18px", cursor: "pointer" }}
+                            checked={isInCart}
+                            onChange={() => toggleProductoEnBorrador(prod)}
+                            aria-label={`Seleccionar ${prod.nombre}`}
+                          />
+                          <div
+                            onClick={() => toggleProductoEnBorrador(prod)}
+                            style={{ cursor: "pointer", flex: 1 }}
+                          >
+                            <div className="d-flex flex-wrap align-items-center gap-2">
+                              <span className="badge bg-light text-secondary border" style={{ fontSize: "0.72rem" }}>
+                                {prod.codigo}
+                              </span>
+                              <strong className="text-dark" style={{ fontSize: "0.9rem" }}>
+                                {prod.nombre}
+                              </strong>
+                              {isInCart && (
+                                <span
+                                  className="badge bg-success-subtle text-success border border-success-subtle"
+                                  style={{ fontSize: "0.68rem" }}
+                                >
+                                  En pedido ({totalQtyInCart})
                                 </span>
-                              </>
-                            )}
-                            <span className={`badge ${prod.afecto ? "bg-primary" : "bg-secondary"}`} style={{ fontSize: "0.65rem" }}>
-                              {prod.afecto ? "Afecto" : "Exento"}
-                            </span>
+                              )}
+                            </div>
+                            <div className="d-flex flex-wrap align-items-center gap-2 mt-1 small text-secondary">
+                              <span>Stock: <strong>{prod.cantidad}</strong></span>
+                              <span>·</span>
+                              <span>Unidad: <strong>{money.format(unitPrice)}</strong></span>
+                              {hasBox && (
+                                <>
+                                  <span>·</span>
+                                  <span>
+                                    Caja x{prod.cantidad_caja}: <strong>{money.format(boxPrice)}</strong>
+                                  </span>
+                                </>
+                              )}
+                              <span className={`badge ${prod.afecto ? "bg-primary" : "bg-secondary"}`} style={{ fontSize: "0.65rem" }}>
+                                {prod.afecto ? "Afecto" : "Exento"}
+                              </span>
+                            </div>
                           </div>
                         </div>
 
@@ -747,10 +796,7 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
                           <button
                             type="button"
                             className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
-                            onClick={() => {
-                              agregarProductoAlBorrador(prod, 1, "unidad");
-                              setManualSearch("");
-                            }}
+                            onClick={() => agregarProductoAlBorrador(prod, 1, "unidad")}
                           >
                             <Plus size={14} /> Unidad
                           </button>
@@ -758,10 +804,7 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
                             <button
                               type="button"
                               className="btn btn-sm btn-primary d-inline-flex align-items-center gap-1"
-                              onClick={() => {
-                                agregarProductoAlBorrador(prod, 1, "caja");
-                                setManualSearch("");
-                              }}
+                              onClick={() => agregarProductoAlBorrador(prod, 1, "caja")}
                             >
                               <Plus size={14} /> Caja x{prod.cantidad_caja}
                             </button>
