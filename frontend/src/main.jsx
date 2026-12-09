@@ -1,6 +1,6 @@
 import React, { Component, StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Activity, AlertCircle, Bell, Bot, Boxes, Briefcase, Calculator, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, DollarSign, Eye, FileText, FolderTree, HelpCircle, KeyRound, LayoutDashboard, LogOut, Mail, MapPin, Megaphone, Menu, Mic, MicOff, Minus, Package, Pencil, Plus, RotateCcw, Save, Search, Send, Settings, ShoppingBag, SlidersHorizontal, Sparkles, Ticket, Trash2, TrendingUp, User, Users, Video, X } from "lucide-react";
+import { Activity, AlertCircle, Bell, Bot, Boxes, Briefcase, Calculator, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, Database, DollarSign, Eye, FileText, FolderTree, HelpCircle, KeyRound, LayoutDashboard, LogOut, Mail, MapPin, Megaphone, Menu, Mic, MicOff, Minus, Package, Pencil, Plus, RotateCcw, Save, Search, Send, Settings, ShoppingBag, SlidersHorizontal, Sparkles, Ticket, Trash2, TrendingUp, User, Users, Video, X } from "lucide-react";
 import "bootstrap/dist/css/bootstrap.min.css";
 import "./styles.css";
 import Swal from "sweetalert2";
@@ -10,6 +10,7 @@ import CommercialSettings from "./pages/admin/CommercialSettings";
 import NotificationLogs from "./pages/admin/NotificationLogs";
 import SessionLogs from "./pages/admin/SessionLogs";
 import CamilaLogs from "./pages/admin/CamilaLogs";
+import DefontanaLogs from "./pages/admin/DefontanaLogs";
 import PublicidadManager from "./pages/admin/PublicidadManager";
 import CotizadorManager from "./pages/admin/CotizadorManager";
 import TicketeraManager from "./pages/admin/TicketeraManager";
@@ -2851,7 +2852,8 @@ const [loading, setLoading] = useState(true);
                   activeSection === "commercial_settings" ||
                   activeSection === "notification_logs" ||
                   activeSection === "session_logs" ||
-                  activeSection === "camila_logs"
+                  activeSection === "camila_logs" ||
+                  activeSection === "defontana_logs"
                     ? "active"
                     : ""
                 }
@@ -2939,6 +2941,16 @@ const [loading, setLoading] = useState(true);
                       >
                         <Bot size={17} />
                         <span>Log Camila</span>
+                      </button>
+                      <button
+                        className={activeSection === "defontana_logs" ? "active" : ""}
+                        onClick={() => {
+                          setSection("defontana_logs");
+                          setMenuOpen(false);
+                        }}
+                      >
+                        <Database size={17} />
+                        <span>Log Defontana</span>
                       </button>
                     </>
                   )}
@@ -3051,6 +3063,10 @@ const [loading, setLoading] = useState(true);
       ) : activeSection === "camila_logs" ? (
         <section className="admin-workspace">
           <CamilaLogs />
+        </section>
+      ) : activeSection === "defontana_logs" ? (
+        <section className="admin-workspace">
+          <DefontanaLogs />
         </section>
       ) : activeSection === "users" ? (
         <section className="admin-workspace">

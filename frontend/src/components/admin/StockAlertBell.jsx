@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import Swal from "sweetalert2";
 import { api } from "../../services/api";
+import DeliveryErrorAlert from "./DeliveryErrorAlert";
 
 // Almacén en memoria compartido entre todas las instancias de la campana
 let cachedAlertProducts = [];
@@ -216,8 +217,10 @@ export default function StockAlertBell({ initialProducts = null }) {
   };
 
   return (
-    <div className="stock-alert-container" ref={containerRef}>
-      <button
+    <div className="topbar-alerts-group">
+      <DeliveryErrorAlert />
+      <div className="stock-alert-container" ref={containerRef}>
+        <button
         type="button"
         className={`stock-alert-bell-btn ${dropdownOpen ? "is-active" : ""} ${alertCount > 0 ? "has-alerts" : ""}`}
         onClick={() => {
@@ -543,6 +546,7 @@ export default function StockAlertBell({ initialProducts = null }) {
         </div>,
         document.body
       )}
+      </div>
     </div>
   );
 }

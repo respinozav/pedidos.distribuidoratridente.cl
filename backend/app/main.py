@@ -154,8 +154,30 @@ async def lifespan(app: FastAPI):
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_whatsapp ON {schema}.camila_logs (whatsapp);"))
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_correo ON {schema}.camila_logs (correo);"))
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_estado ON {schema}.camila_logs (estado);"))
+
+            conn.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS {schema}.defontana_logs (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    pedido_id UUID REFERENCES {schema}.pedidos(id) ON DELETE SET NULL,
+                    tipo_operacion VARCHAR(30) NOT NULL,
+                    accion VARCHAR(60) NOT NULL,
+                    referencia VARCHAR(255),
+                    folio VARCHAR(120),
+                    estado VARCHAR(30) NOT NULL,
+                    mensaje TEXT,
+                    error TEXT,
+                    duracion_ms INTEGER,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    created_by UUID,
+                    updated_by UUID
+                );
+            """))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_defontana_logs_pedido_id ON {schema}.defontana_logs (pedido_id);"))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_defontana_logs_tipo_estado ON {schema}.defontana_logs (tipo_operacion, estado);"))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_defontana_logs_created_at ON {schema}.defontana_logs (created_at DESC);"))
     except Exception as exc:
-        logger.warning("No se pudo auto-aplicar columnas o logs de Camila: %s", exc)
+        logger.warning("No se pudo auto-aplicar columnas o logs de Camila/Defontana: %s", exc)
 
     # 3. BLOQUE: Imágenes en alta definición para la categoría DESECHABLES
     try:
