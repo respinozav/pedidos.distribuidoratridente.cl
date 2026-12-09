@@ -167,6 +167,7 @@ from app.schemas.dto import (
 from app.api.endpoints.system_settings import router as system_settings_router
 from app.api.endpoints.whatsapp import router as whatsapp_router
 from app.api.endpoints.configuracion_avisos import router as configuracion_avisos_router
+from app.api.endpoints.prospectos_camila import router as prospectos_camila_router
 from app.services.notifications import (
     _order_pdf_filename,
     dispatch_order_notifications_in_background,
@@ -204,6 +205,7 @@ router = APIRouter(prefix="/api")
 router.include_router(system_settings_router)
 router.include_router(whatsapp_router)
 router.include_router(configuracion_avisos_router)
+router.include_router(prospectos_camila_router)
 
 
 def extract_client_info(request: Request) -> tuple[str | None, str | None]:
