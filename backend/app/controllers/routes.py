@@ -49,6 +49,7 @@ from app.models.entities import (
     Categoria,
     Cliente,
     Credito,
+    DefontanaLog,
     DetallePedido,
     DetalleVentaVendedor,
     Direccion,
@@ -114,6 +115,9 @@ from app.schemas.dto import (
     DashboardCustomerRankItem,
     DashboardProductRankItem,
     DashboardResumenOutput,
+    DefontanaLogOutput,
+    DefontanaLogPage,
+    DefontanaLogStats,
     DictadoInterpretadoInput,
     DictadoInterpretadoOutput,
     DetalleVentaVendedorOutput,
@@ -1822,6 +1826,41 @@ def list_notification_logs(
     )
 
 
+@router.get("/admin/pedidos/logs/errores-hoy", response_model=NotificationLogPage, tags=["Logs Notificaciones"])
+def list_today_error_notification_logs(
+    database: DatabaseSession,
+    _: SuperAdminUser,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=200),
+) -> NotificationLogPage:
+    """Lista únicamente los logs de notificaciones con error (FALLIDO) del día de hoy en horario Chile."""
+    chile_tz = ZoneInfo("America/Santiago")
+    now_chile = datetime.now(chile_tz)
+    start_of_day = now_chile.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_of_day = now_chile.replace(hour=23, minute=59, second=59, microsecond=999999)
+
+    statement = select(PedidoNotificacionLog).where(
+        PedidoNotificacionLog.estado == "FALLIDO",
+        PedidoNotificacionLog.created_at >= start_of_day,
+        PedidoNotificacionLog.created_at <= end_of_day,
+    )
+
+    total = database.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    logs = list(
+        database.scalars(
+            statement.order_by(PedidoNotificacionLog.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    return NotificationLogPage(
+        items=[PedidoNotificacionLogOutput.model_validate(log, from_attributes=True) for log in logs],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
 @router.get("/admin/pedidos/logs/stats", response_model=NotificationLogStats, tags=["Logs Notificaciones"])
 def notification_logs_stats(database: DatabaseSession, _: SuperAdminUser) -> NotificationLogStats:
     """Obtiene métricas rápidas de los logs de notificaciones."""
@@ -2009,6 +2048,161 @@ def get_defontana_connection_status(_: AdminUser):
     """Consulta el estado en vivo de la conexión con Defontana ERP."""
     service = DefontanaService()
     return service.test_connection()
+
+
+@router.get("/admin/defontana/logs", response_model=DefontanaLogPage, tags=["Defontana"])
+def list_defontana_logs(
+    database: DatabaseSession,
+    _: SuperAdminUser,
+    tipo_operacion: str | None = None,
+    estado: str | None = None,
+    search: str | None = Query(default=None, max_length=150),
+    desde: str | None = None,
+    hasta: str | None = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> DefontanaLogPage:
+    """Lista los logs de integración con Defontana con filtros avanzados y paginación."""
+    statement = select(DefontanaLog)
+    if tipo_operacion:
+        statement = statement.where(DefontanaLog.tipo_operacion == tipo_operacion.upper())
+    if estado:
+        statement = statement.where(DefontanaLog.estado == estado.upper())
+    if search:
+        cleaned_search = search.strip().lstrip("#").strip()
+        search_pattern = f"%{cleaned_search}%"
+        raw_pattern = f"%{search.strip()}%"
+        statement = statement.where(
+            (cast(DefontanaLog.pedido_id, String).ilike(search_pattern))
+            | (DefontanaLog.referencia.ilike(raw_pattern))
+            | (DefontanaLog.folio.ilike(raw_pattern))
+            | (DefontanaLog.accion.ilike(raw_pattern))
+            | (DefontanaLog.mensaje.ilike(raw_pattern))
+            | (DefontanaLog.error.ilike(raw_pattern))
+        )
+    chile_tz = ZoneInfo("America/Santiago")
+    if desde:
+        try:
+            from_dt = datetime.strptime(f"{desde} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=chile_tz)
+            statement = statement.where(DefontanaLog.created_at >= from_dt)
+        except ValueError:
+            pass
+    if hasta:
+        try:
+            to_dt = datetime.strptime(f"{hasta} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=chile_tz)
+            statement = statement.where(DefontanaLog.created_at <= to_dt)
+        except ValueError:
+            pass
+
+    total = database.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    logs = list(
+        database.scalars(
+            statement.order_by(DefontanaLog.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    return DefontanaLogPage(
+        items=[DefontanaLogOutput.model_validate(log, from_attributes=True) for log in logs],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/admin/defontana/logs/errores-hoy", response_model=DefontanaLogPage, tags=["Defontana"])
+def list_today_error_defontana_logs(
+    database: DatabaseSession,
+    _: SuperAdminUser,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=200),
+) -> DefontanaLogPage:
+    """Lista únicamente los logs de Defontana con error (FALLIDO) del día de hoy en horario Chile."""
+    chile_tz = ZoneInfo("America/Santiago")
+    now_chile = datetime.now(chile_tz)
+    start_of_day = now_chile.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_of_day = now_chile.replace(hour=23, minute=59, second=59, microsecond=999999)
+
+    statement = select(DefontanaLog).where(
+        DefontanaLog.estado == "FALLIDO",
+        DefontanaLog.created_at >= start_of_day,
+        DefontanaLog.created_at <= end_of_day,
+    )
+
+    total = database.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    logs = list(
+        database.scalars(
+            statement.order_by(DefontanaLog.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    return DefontanaLogPage(
+        items=[DefontanaLogOutput.model_validate(log, from_attributes=True) for log in logs],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/admin/defontana/logs/stats", response_model=DefontanaLogStats, tags=["Defontana"])
+def defontana_logs_stats(database: DatabaseSession, _: SuperAdminUser) -> DefontanaLogStats:
+    """Obtiene métricas rápidas de los logs de integración con Defontana."""
+    chile_tz = ZoneInfo("America/Santiago")
+    now_chile = datetime.now(chile_tz)
+    start_of_day = now_chile.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_of_day = now_chile.replace(hour=23, minute=59, second=59, microsecond=999999)
+
+    total = database.scalar(select(func.count(DefontanaLog.id))) or 0
+    exitosos = (
+        database.scalar(select(func.count(DefontanaLog.id)).where(DefontanaLog.estado == "EXITOSO")) or 0
+    )
+    fallidos = (
+        database.scalar(select(func.count(DefontanaLog.id)).where(DefontanaLog.estado == "FALLIDO")) or 0
+    )
+    pedidos_fallidos = (
+        database.scalar(
+            select(func.count(DefontanaLog.id)).where(
+                DefontanaLog.tipo_operacion == "PEDIDO", DefontanaLog.estado == "FALLIDO"
+            )
+        )
+        or 0
+    )
+    productos_fallidos = (
+        database.scalar(
+            select(func.count(DefontanaLog.id)).where(
+                DefontanaLog.tipo_operacion == "PRODUCTO", DefontanaLog.estado == "FALLIDO"
+            )
+        )
+        or 0
+    )
+    clientes_fallidos = (
+        database.scalar(
+            select(func.count(DefontanaLog.id)).where(
+                DefontanaLog.tipo_operacion == "CLIENTE", DefontanaLog.estado == "FALLIDO"
+            )
+        )
+        or 0
+    )
+    errores_hoy = (
+        database.scalar(
+            select(func.count(DefontanaLog.id)).where(
+                DefontanaLog.estado == "FALLIDO",
+                DefontanaLog.created_at >= start_of_day,
+                DefontanaLog.created_at <= end_of_day,
+            )
+        )
+        or 0
+    )
+    return DefontanaLogStats(
+        total=total,
+        exitosos=exitosos,
+        fallidos=fallidos,
+        pedidos_fallidos=pedidos_fallidos,
+        productos_fallidos=productos_fallidos,
+        clientes_fallidos=clientes_fallidos,
+        errores_hoy=errores_hoy,
+    )
 
 
 def _serialize_publicidad(publicidad: Publicidad, customer: Cliente | None = None) -> PublicidadOutput:

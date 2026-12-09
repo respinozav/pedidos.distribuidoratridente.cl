@@ -484,6 +484,37 @@ class NotificationLogStats(BaseModel):
     omitidos: int
 
 
+class DefontanaLogOutput(ORMModel):
+    id: UUID
+    pedido_id: UUID | None = None
+    tipo_operacion: str
+    accion: str
+    referencia: str | None = None
+    folio: str | None = None
+    estado: str
+    mensaje: str | None = None
+    error: str | None = None
+    duracion_ms: int | None = None
+    created_at: datetime
+
+
+class DefontanaLogPage(BaseModel):
+    items: list[DefontanaLogOutput]
+    total: int
+    page: int
+    page_size: int
+
+
+class DefontanaLogStats(BaseModel):
+    total: int
+    exitosos: int
+    fallidos: int
+    pedidos_fallidos: int
+    productos_fallidos: int
+    clientes_fallidos: int
+    errores_hoy: int
+
+
 class PublicidadProductoOutput(ORMModel):
     id: UUID
     codigo: str
