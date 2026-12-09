@@ -12,19 +12,21 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from app.core.database import SessionLocal
-from app.models.entities import ConfiguracionAvisos
+from app.models.entities import ConfiguracionAvisos, ConfiguracionProspectosCamila
 from app.services.cart_service import CartService
 from app.services.cobranzas import procesar_avisos_cobranza_smtp
+from app.services.prospectos_camila import get_or_create_prospectos_config, procesar_correos_prospectos_camila
 from app.services.stock_notifications import procesar_avisos_stock_disponible
 
 logger = logging.getLogger(__name__)
 CHILE_TZ = ZoneInfo("America/Santiago")
 
 _ultimo_dia_ejecutado: str | None = None
+_ultimo_dia_prospectos_ejecutado: str | None = None
 
 
 async def cobranzas_scheduler_loop() -> None:
-    global _ultimo_dia_ejecutado
+    global _ultimo_dia_ejecutado, _ultimo_dia_prospectos_ejecutado
     logger.info("Iniciando background scheduler de cobranzas...")
 
     while True:
@@ -49,6 +51,24 @@ async def cobranzas_scheduler_loop() -> None:
                             resultado = procesar_avisos_cobranza_smtp(db)
                             logger.info("Resultado job de cobranzas: %s", resultado)
                             _ultimo_dia_ejecutado = hoy_str
+
+            # Job semanal de invitaciones por correo a Prospectos de Camila (por defecto todos los jueves)
+            if _ultimo_dia_prospectos_ejecutado != hoy_str:
+                with SessionLocal() as db:
+                    prospecto_cfg = get_or_create_prospectos_config(db)
+                    if prospecto_cfg and prospecto_cfg.activo:
+                        dia_cfg = int(prospecto_cfg.dia_semana if prospecto_cfg.dia_semana is not None else 3)
+                        hora_p = prospecto_cfg.hora_envio
+                        if ahora.weekday() == dia_cfg and (ahora.hour, ahora.minute) >= (hora_p.hour, hora_p.minute):
+                            logger.info(
+                                "Disparando job semanal de Prospectos de Camila para %s (día=%s, hora programada=%s)",
+                                hoy_str,
+                                dia_cfg,
+                                hora_p.strftime("%H:%M:%S"),
+                            )
+                            res_p = procesar_correos_prospectos_camila(db)
+                            logger.info("Resultado job Prospectos de Camila: %s", res_p)
+                            _ultimo_dia_prospectos_ejecutado = hoy_str
 
             # Verificación periódica de carritos de compra inactivos
             with SessionLocal() as db:

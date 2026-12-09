@@ -154,8 +154,50 @@ async def lifespan(app: FastAPI):
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_whatsapp ON {schema}.camila_logs (whatsapp);"))
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_correo ON {schema}.camila_logs (correo);"))
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_estado ON {schema}.camila_logs (estado);"))
+
+            conn.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS {schema}.configuracion_prospectos_camila (
+                    id INTEGER PRIMARY KEY,
+                    hora_envio TIME NOT NULL DEFAULT '09:00:00',
+                    dia_semana INTEGER NOT NULL DEFAULT 3,
+                    asunto_invitacion VARCHAR(255) NOT NULL,
+                    plantilla_invitacion TEXT NOT NULL,
+                    activo BOOLEAN NOT NULL DEFAULT true,
+                    actualizado_el TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+            """))
+
+            conn.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS {schema}.prospectos_camila_preferencias (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    correo VARCHAR(255) UNIQUE NOT NULL,
+                    unsubscribe_token VARCHAR(120) UNIQUE NOT NULL,
+                    no_recibir_mas BOOLEAN NOT NULL DEFAULT false,
+                    desuscrito_el TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+            """))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_prospectos_camila_pref_correo ON {schema}.prospectos_camila_preferencias (correo);"))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_prospectos_camila_pref_token ON {schema}.prospectos_camila_preferencias (unsubscribe_token);"))
+
+            conn.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS {schema}.prospectos_camila_logs (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    camila_log_id UUID,
+                    destinatario VARCHAR(255) NOT NULL,
+                    razon_social VARCHAR(255),
+                    asunto VARCHAR(255),
+                    cuerpo_enviado TEXT NOT NULL,
+                    estado VARCHAR(50) NOT NULL DEFAULT 'ENVIADO',
+                    error TEXT,
+                    enviado_el TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+            """))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_prospectos_camila_logs_enviado_el ON {schema}.prospectos_camila_logs (enviado_el DESC);"))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_prospectos_camila_logs_destinatario ON {schema}.prospectos_camila_logs (destinatario);"))
     except Exception as exc:
-        logger.warning("No se pudo auto-aplicar columnas o logs de Camila: %s", exc)
+        logger.warning("No se pudo auto-aplicar columnas o logs de Camila/Prospectos: %s", exc)
 
     # 3. BLOQUE: Imágenes en alta definición para la categoría DESECHABLES
     try:
