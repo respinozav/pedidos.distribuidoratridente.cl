@@ -1284,6 +1284,76 @@ def test_defontana_test_connection():
     print("test_defontana_test_connection: OK")
 
 
+def test_defontana_sync_client_records_logs_for_all_outcomes():
+    service = DefontanaService()
+    recorded_logs = []
+
+    def fake_record_log(**kwargs):
+        recorded_logs.append(kwargs)
+
+    # 1. Cliente nuevo (RUT 2-7) -> crea en Defontana y registra log EXITOSO
+    cliente_nuevo = SimpleNamespace(rut="2-7", nombre="Cliente QA", correo="qa@tridente.cl")
+    with patch("app.services.defontana_service.record_defontana_log", side_effect=fake_record_log), \
+         patch.object(service, "is_configured", return_value=True), \
+         patch.object(service, "resolve_client", return_value=None), \
+         patch("httpx.Client.post") as mock_post, \
+         patch.object(service, "get_token", return_value="fake-token"):
+        mock_post.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {"success": True, "message": "Cliente creado"},
+            raise_for_status=lambda: None,
+        )
+        ok, err = service.sync_client(cliente_nuevo, action="CREAR_CLIENTE")
+        assert ok is True
+        assert err is None
+        assert recorded_logs[-1]["tipo_operacion"] == "CLIENTE"
+        assert recorded_logs[-1]["accion"] == "CREAR_CLIENTE"
+        assert recorded_logs[-1]["estado"] == "EXITOSO"
+        assert "2-7" in recorded_logs[-1]["referencia"]
+
+    # 2. Defontana rechaza cliente (RUT 2-7) -> registra log FALLIDO
+    recorded_logs.clear()
+    with patch("app.services.defontana_service.record_defontana_log", side_effect=fake_record_log), \
+         patch.object(service, "is_configured", return_value=True), \
+         patch.object(service, "resolve_client", return_value=None), \
+         patch("httpx.Client.post") as mock_post, \
+         patch.object(service, "get_token", return_value="fake-token"):
+        mock_post.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {"success": False, "message": "RUT inválido en ERP"},
+            raise_for_status=lambda: None,
+        )
+        ok, err = service.sync_client(cliente_nuevo, action="CREAR_CLIENTE")
+        assert ok is False
+        assert recorded_logs[-1]["tipo_operacion"] == "CLIENTE"
+        assert recorded_logs[-1]["accion"] == "CREAR_CLIENTE"
+        assert recorded_logs[-1]["estado"] == "FALLIDO"
+        assert "RUT inválido" in recorded_logs[-1]["error"]
+
+    # 3. Cliente sin RUT -> registra log OMITIDO
+    recorded_logs.clear()
+    cliente_sin_rut = SimpleNamespace(rut=None, nombre="Cliente Sin Rut")
+    with patch("app.services.defontana_service.record_defontana_log", side_effect=fake_record_log), \
+         patch.object(service, "is_configured", return_value=True):
+        ok, err = service.sync_client(cliente_sin_rut, action="CREAR_CLIENTE")
+        assert ok is False
+        assert recorded_logs[-1]["tipo_operacion"] == "CLIENTE"
+        assert recorded_logs[-1]["accion"] == "CREAR_CLIENTE"
+        assert recorded_logs[-1]["estado"] == "OMITIDO"
+
+    # 4. Defontana no configurada -> registra log OMITIDO
+    recorded_logs.clear()
+    with patch("app.services.defontana_service.record_defontana_log", side_effect=fake_record_log), \
+         patch.object(service, "is_configured", return_value=False):
+        ok, err = service.sync_client(cliente_nuevo, action="CREAR_CLIENTE")
+        assert ok is False
+        assert recorded_logs[-1]["tipo_operacion"] == "CLIENTE"
+        assert recorded_logs[-1]["accion"] == "CREAR_CLIENTE"
+        assert recorded_logs[-1]["estado"] == "OMITIDO"
+
+    print("test_defontana_sync_client_records_logs_for_all_outcomes: OK")
+
+
 if __name__ == "__main__":
     test_defontana_save_order_mocked()
     test_defontana_item_packaging_rules()
@@ -1303,5 +1373,6 @@ if __name__ == "__main__":
     test_defontana_update_order_rejection_handled_properly()
     test_defontana_update_order_recreates_when_lines_ignored_by_erp()
     test_defontana_test_connection()
+    test_defontana_sync_client_records_logs_for_all_outcomes()
     print("TODOS LOS TESTS DE DEFONTANA PASARON EXITOSAMENTE!")
 
