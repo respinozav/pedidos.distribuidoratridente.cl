@@ -1344,8 +1344,14 @@ export default function CotizadorManager() {
                             type="number"
                             min="1"
                             step="1"
-                            className="form-control form-control-sm text-center border-0 p-0"
-                            style={{ width: "45px", fontWeight: "bold" }}
+                            inputMode="numeric"
+                            className="form-control form-control-sm text-center border-0 no-number-spinners qty-stepper-input"
+                            style={{
+                              width: `${Math.max(5, String(item.cantidad ?? "").length + 2)}ch`,
+                              minWidth: "68px",
+                              maxWidth: "110px",
+                              fontWeight: "bold",
+                            }}
                             value={item.cantidad}
                             onChange={(e) => handleQuantityChange(idx, e.target.value)}
                           />
