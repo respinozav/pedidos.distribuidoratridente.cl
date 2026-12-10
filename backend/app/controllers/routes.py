@@ -177,7 +177,7 @@ from app.services.notifications import (
     send_publicidad_campaign,
 )
 
-from app.services.defontana_service import DefontanaService
+from app.services.defontana_service import DefontanaService, record_defontana_log
 from app.services.ordering import OrderService
 from app.services.pricing import customer_product_box_price, customer_product_price
 from app.services.catalog import build_full_catalog_pdf, build_public_catalog_pdf, invalidate_catalog_cache
@@ -679,6 +679,16 @@ def customer_profile(database: DatabaseSession, current_customer: CustomerUser) 
     )
 
 
+def _get_customer_principal_address(database: DatabaseSession, customer_id: UUID) -> Direccion | None:
+    addr = database.scalar(
+        select(Direccion)
+        .where(Direccion.cliente_id == customer_id, Direccion.activo.is_(True))
+        .order_by(Direccion.principal.desc())
+        .limit(1)
+    )
+    return addr if isinstance(addr, Direccion) else None
+
+
 @router.put("/cliente/perfil", response_model=CustomerOutput, tags=["Perfil cliente"])
 def update_customer_profile(
     payload: CustomerProfileUpdate,
@@ -688,6 +698,12 @@ def update_customer_profile(
     current_customer.nombre = payload.nombre
     current_customer.celular = payload.celular
     database.commit()
+    DefontanaService().sync_client(
+        current_customer,
+        _get_customer_principal_address(database, current_customer.id),
+        action="ACTUALIZAR_CLIENTE",
+        session_hint=database,
+    )
     return customer_profile(database, current_customer)
 
 
@@ -719,16 +735,12 @@ def add_customer_profile_address(
     entity = Repository(Direccion, database).add(Direccion(cliente_id=current_customer.id, **values))
     database.commit()
     # Sincronización proactiva de dirección con Defontana si está configurado
-    try:
-        defontana = DefontanaService()
-        if defontana.is_configured() and current_customer.rut:
-            client_data = defontana.resolve_client(current_customer.rut)
-            if client_data:
-                defontana.update_client(current_customer, entity, client_data=client_data)
-            else:
-                defontana.create_client(current_customer, entity)
-    except Exception as exc:
-        logger.warning("No se pudo sincronizar proactivamente dirección de cliente %s en Defontana: %s", current_customer.rut, exc)
+    DefontanaService().sync_client(
+        current_customer,
+        entity,
+        action="SINCRONIZAR_DIRECCION",
+        session_hint=database,
+    )
     return entity
 
 
@@ -754,6 +766,12 @@ def update_customer_profile_address(
         values = payload.model_dump()
     Repository(Direccion, database).update(address, values)
     database.commit()
+    DefontanaService().sync_client(
+        current_customer,
+        address,
+        action="ACTUALIZAR_DIRECCION",
+        session_hint=database,
+    )
     return address
 
 
@@ -1228,6 +1246,15 @@ def create_product(payload: ProductInput, database: DatabaseSession, _: AdminUse
             )
         if df_code:
             assigned_code = df_code
+    else:
+        record_defontana_log(
+            tipo_operacion="PRODUCTO",
+            accion="CREAR_PRODUCTO",
+            estado="OMITIDO",
+            referencia=f"{assigned_code} - {payload.nombre}",
+            mensaje="Defontana ERP no está configurada; creación de producto en ERP omitida.",
+            session_hint=database,
+        )
 
     # Validar que el código asignado no colisione localmente antes de persistir
     duplicate_assigned = database.scalar(
@@ -1281,6 +1308,15 @@ def update_product(product_id: UUID, payload: ProductInput, database: DatabaseSe
                 status.HTTP_400_BAD_REQUEST,
                 f"Defontana no aceptó la modificación del producto: {err}",
             )
+    else:
+        record_defontana_log(
+            tipo_operacion="PRODUCTO",
+            accion="ACTUALIZAR_PRODUCTO",
+            estado="OMITIDO",
+            referencia=f"{product_code} - {payload.nombre}",
+            mensaje="Defontana ERP no está configurada; actualización de producto en ERP omitida.",
+            session_hint=database,
+        )
 
     update_data = payload.model_dump()
     if update_data.get("imagen_url"):
@@ -1308,6 +1344,14 @@ def sync_product_to_defontana(product_id: UUID, database: DatabaseSession, _: Ad
     category_name = category.nombre if category else None
     defontana_service = DefontanaService()
     if not defontana_service.is_configured():
+        record_defontana_log(
+            tipo_operacion="PRODUCTO",
+            accion="SINCRONIZAR_PRODUCTO",
+            estado="OMITIDO",
+            referencia=f"{entity.codigo} - {entity.nombre}",
+            mensaje="Defontana ERP no está configurada; sincronización manual omitida.",
+            session_hint=database,
+        )
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Defontana no está configurada")
     ok, err = defontana_service.sync_product(
         code=entity.codigo,
@@ -1363,6 +1407,7 @@ def create_customer(payload: CustomerCreate, database: DatabaseSession, _: Admin
     values = payload.model_dump(exclude={"password"})
     entity = Repository(Cliente, database).add(Cliente(**values, password_hash=hash_password(payload.password)))
     database.commit()
+    DefontanaService().sync_client(entity, action="CREAR_CLIENTE", session_hint=database)
     return entity
 
 
@@ -1376,6 +1421,12 @@ def update_customer(customer_id: UUID, payload: CustomerUpdate, database: Databa
         values["password_hash"] = hash_password(payload.password)
     Repository(Cliente, database).update(entity, values)
     database.commit()
+    DefontanaService().sync_client(
+        entity,
+        _get_customer_principal_address(database, entity.id),
+        action="ACTUALIZAR_CLIENTE",
+        session_hint=database,
+    )
     return entity
 
 
@@ -1394,16 +1445,12 @@ def add_address(customer_id: UUID, payload: AddressInput, database: DatabaseSess
     entity = Repository(Direccion, database).add(Direccion(cliente_id=customer_id, **values))
     database.commit()
     # Sincronización proactiva de dirección con Defontana si está configurado
-    try:
-        defontana = DefontanaService()
-        if defontana.is_configured() and customer.rut:
-            client_data = defontana.resolve_client(customer.rut)
-            if client_data:
-                defontana.update_client(customer, entity, client_data=client_data)
-            else:
-                defontana.create_client(customer, entity)
-    except Exception as exc:
-        logger.warning("No se pudo sincronizar proactivamente dirección agregada para cliente %s en Defontana: %s", customer.rut, exc)
+    DefontanaService().sync_client(
+        customer,
+        entity,
+        action="SINCRONIZAR_DIRECCION",
+        session_hint=database,
+    )
     return entity
 
 
@@ -1430,6 +1477,14 @@ def update_address(
         payload_values = payload.model_dump()
     Repository(Direccion, database).update(address, payload_values)
     database.commit()
+    customer = database.get(Cliente, customer_id)
+    if customer and not customer.eliminado_at:
+        DefontanaService().sync_client(
+            customer,
+            address,
+            action="ACTUALIZAR_DIRECCION",
+            session_hint=database,
+        )
     return address
 
 
@@ -1968,6 +2023,15 @@ def retry_order_defontana_sync(order_id: UUID, database: DatabaseSession, _: Adm
 
     service = DefontanaService()
     if not service.is_configured():
+        record_defontana_log(
+            tipo_operacion="PEDIDO",
+            accion="SINCRONIZAR_PEDIDO",
+            estado="OMITIDO",
+            referencia=f"Pedido #{str(order_id).split('-')[0].upper()}",
+            mensaje="Defontana ERP no está configurada en el servidor.",
+            pedido_id=order_id,
+            session_hint=database,
+        )
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Defontana no está configurada en el servidor")
 
     folio, err = service.sync_order(order_id, session=database, auto_commit=True)
@@ -1993,6 +2057,14 @@ def retry_all_pending_defontana_orders(database: DatabaseSession, _: AdminUser):
     """Sincroniza en lote todos los pedidos pendientes con error en Defontana."""
     service = DefontanaService()
     if not service.is_configured():
+        record_defontana_log(
+            tipo_operacion="PEDIDO",
+            accion="SINCRONIZAR_LOTE_PEDIDOS",
+            estado="OMITIDO",
+            referencia="Sincronización en lote",
+            mensaje="Defontana ERP no está configurada en el servidor.",
+            session_hint=database,
+        )
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Defontana no está configurada en el servidor")
 
     pending_orders = list(

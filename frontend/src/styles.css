@@ -1332,7 +1332,7 @@ table.table tbody tr:hover {
 }
 
 /* Badges de estado con dot indicador luminoso */
-.status-active, .status-inactive { 
+.status-active, .status-inactive, .status-skipped { 
   border-radius: 99px !important; 
   font-size: .72rem !important; 
   font-weight: 750 !important; 
@@ -1372,6 +1372,20 @@ table.table tbody tr:hover {
   height: 6px !important;
   border-radius: 50% !important;
   background: #f43f5e !important;
+}
+
+.status-skipped {
+  background: #f1f5f9 !important;
+  color: #475569 !important;
+  border: 1px solid #cbd5e1 !important;
+}
+.status-skipped::before {
+  content: "" !important;
+  display: inline-block !important;
+  width: 6px !important;
+  height: 6px !important;
+  border-radius: 50% !important;
+  background: #64748b !important;
 }
 
 /* Botones de acción en tablas con realce cromático ERP */

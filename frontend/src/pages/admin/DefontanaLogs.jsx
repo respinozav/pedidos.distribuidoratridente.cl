@@ -198,6 +198,13 @@ export default function DefontanaLogs() {
         </span>
       );
     }
+    if (tipo === "CONEXION") {
+      return (
+        <span className="badge-channel badge-system">
+          <Database size={13} /> Conexión
+        </span>
+      );
+    }
     return (
       <span className="badge-channel badge-system">
         <Database size={13} /> {tipo || "ERP"}
@@ -210,6 +217,13 @@ export default function DefontanaLogs() {
       return (
         <span className="status-active d-inline-flex align-items-center gap-1">
           <CheckCircle2 size={13} /> Exitoso
+        </span>
+      );
+    }
+    if (estado === "OMITIDO") {
+      return (
+        <span className="status-skipped d-inline-flex align-items-center gap-1">
+          <Clock size={13} /> Omitido
         </span>
       );
     }
@@ -333,6 +347,7 @@ export default function DefontanaLogs() {
                 <option value="PEDIDO">Pedido</option>
                 <option value="PRODUCTO">Producto</option>
                 <option value="CLIENTE">Cliente</option>
+                <option value="CONEXION">Conexión</option>
               </select>
             </label>
 
@@ -346,6 +361,7 @@ export default function DefontanaLogs() {
                 <option value="">Todos</option>
                 <option value="EXITOSO">Exitoso</option>
                 <option value="FALLIDO">Fallido</option>
+                <option value="OMITIDO">Omitido</option>
               </select>
             </label>
 
