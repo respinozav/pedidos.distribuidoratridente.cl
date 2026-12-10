@@ -675,7 +675,7 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
           </div>
 
           {/* PASO 2: Agregar Productos Manualmente */}
-          <div className="card mb-3 p-3 border-0 shadow-sm" style={{ backgroundColor: "#f8fafc" }}>
+          <div className="card mb-3 p-3 border-0 shadow-sm paso2-product-search-card" style={{ backgroundColor: "#f8fafc" }}>
             <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
               <strong className="text-dark d-flex align-items-center gap-2">
                 <Search size={18} className="text-primary" /> Paso 2: Agregar Productos Manualmente
@@ -850,7 +850,7 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
                       <th>Código</th>
                       <th>Producto</th>
                       <th className="text-center">Empaque</th>
-                      <th className="text-center" style={{ width: "145px" }}>
+                      <th className="text-center" style={{ minWidth: "165px", width: "165px" }}>
                         Cantidad
                       </th>
                       <th className="text-end">Precio Unit.</th>
@@ -902,8 +902,8 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
                             <div className="d-flex align-items-center justify-content-center gap-1">
                               <button
                                 type="button"
-                                className="btn btn-sm btn-outline-secondary p-1"
-                                style={{ width: "26px", height: "26px", lineHeight: 1 }}
+                                className="btn btn-sm btn-outline-secondary p-1 flex-shrink-0"
+                                style={{ width: "28px", height: "28px", lineHeight: 1 }}
                                 onClick={() => modificarCantidad(idx, -1)}
                                 aria-label="Disminuir cantidad"
                               >
@@ -913,8 +913,14 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
                                 type="number"
                                 min="1"
                                 step="1"
-                                className="form-control form-control-sm text-center fw-bold px-1"
-                                style={{ width: "56px", height: "26px" }}
+                                inputMode="numeric"
+                                className="form-control form-control-sm text-center fw-bold no-number-spinners qty-stepper-input"
+                                style={{
+                                  width: `${Math.max(5, String(item.cantidad ?? "").length + 2)}ch`,
+                                  minWidth: "74px",
+                                  maxWidth: "115px",
+                                  height: "28px",
+                                }}
                                 value={item.cantidad}
                                 onFocus={(e) => e.target.select()}
                                 onChange={(e) => actualizarCantidadExacta(idx, e.target.value)}
@@ -922,8 +928,8 @@ export default function ModalCrearPedidoVoz({ isOpen, onClose, onOrderCreated })
                               />
                               <button
                                 type="button"
-                                className="btn btn-sm btn-outline-secondary p-1"
-                                style={{ width: "26px", height: "26px", lineHeight: 1 }}
+                                className="btn btn-sm btn-outline-secondary p-1 flex-shrink-0"
+                                style={{ width: "28px", height: "28px", lineHeight: 1 }}
                                 onClick={() => modificarCantidad(idx, 1)}
                                 aria-label="Aumentar cantidad"
                               >

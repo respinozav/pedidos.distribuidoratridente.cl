@@ -6021,3 +6021,37 @@ table.table tbody tr:hover {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
 }
+
+/* Inputs de cantidad con botones +/-: ocultar flechas nativas para no tapar dígitos de 2+ cifras */
+.no-number-spinners::-webkit-outer-spin-button,
+.no-number-spinners::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.no-number-spinners {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.qty-stepper-input {
+  min-width: 74px;
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Buscador de productos en Pedido Manual: mostrar 8 resultados visibles a la vez */
+.paso2-product-search-card .dropdown-menu.show {
+  max-height: min(500px, 65vh) !important;
+}
+
+.paso2-product-search-card .dropdown-menu.show > div.border-bottom:not(.sticky-top) {
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
+  line-height: 1.25;
+}
+
+.modal-body-custom:has(.paso2-product-search-card .dropdown-menu.show) {
+  min-height: min(640px, 75vh);
+}

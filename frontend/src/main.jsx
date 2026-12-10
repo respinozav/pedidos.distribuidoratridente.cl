@@ -4735,7 +4735,7 @@ function Shop({ customer, onLogout, onProfileUpdated, vendorSession, onExitVendo
             </label>
             <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
               <button type="button" id="swal-qty-minus" style="width: 38px; height: 38px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; font-size: 1.2rem; font-weight: bold; cursor: pointer; display: flex; align-items: center; justify-content: center;">-</button>
-              <input id="swal-qty-input" type="number" min="1" max="999" value="1" style="width: 70px; height: 38px; text-align: center; font-size: 1.1rem; font-weight: bold; border: 1px solid #cbd5e1; border-radius: 6px;" />
+              <input id="swal-qty-input" class="no-number-spinners qty-stepper-input" type="number" min="1" max="999" inputmode="numeric" value="1" style="width: 84px; height: 38px; text-align: center; font-size: 1.1rem; font-weight: bold; border: 1px solid #cbd5e1; border-radius: 6px;" />
               <button type="button" id="swal-qty-plus" style="width: 38px; height: 38px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; font-size: 1.2rem; font-weight: bold; cursor: pointer; display: flex; align-items: center; justify-content: center;">+</button>
             </div>
           </div>
@@ -4762,7 +4762,7 @@ function Shop({ customer, onLogout, onProfileUpdated, vendorSession, onExitVendo
             </label>
             <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
               <button type="button" id="swal-qty-minus" style="width: 38px; height: 38px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; font-size: 1.2rem; font-weight: bold; cursor: pointer; display: flex; align-items: center; justify-content: center;">-</button>
-              <input id="swal-qty-input" type="number" min="1" max="999" value="1" style="width: 70px; height: 38px; text-align: center; font-size: 1.1rem; font-weight: bold; border: 1px solid #cbd5e1; border-radius: 6px;" />
+              <input id="swal-qty-input" class="no-number-spinners qty-stepper-input" type="number" min="1" max="999" inputmode="numeric" value="1" style="width: 84px; height: 38px; text-align: center; font-size: 1.1rem; font-weight: bold; border: 1px solid #cbd5e1; border-radius: 6px;" />
               <button type="button" id="swal-qty-plus" style="width: 38px; height: 38px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; font-size: 1.2rem; font-weight: bold; cursor: pointer; display: flex; align-items: center; justify-content: center;">+</button>
             </div>
           </div>
