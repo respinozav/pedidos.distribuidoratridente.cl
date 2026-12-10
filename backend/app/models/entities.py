@@ -298,6 +298,54 @@ class LogCorreo(Base):
     enviado_el: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ConfiguracionProspectosCamila(Base):
+    __tablename__ = "configuracion_prospectos_camila"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    hora_envio: Mapped[time] = mapped_column(Time, default=time(9, 0, 0))
+    dia_semana: Mapped[int] = mapped_column(Integer, default=3)  # 0=Lunes ... 3=Jueves ... 6=Domingo
+    asunto_invitacion: Mapped[str] = mapped_column(String(255))
+    plantilla_invitacion: Mapped[str] = mapped_column(Text)
+    activo: Mapped[bool] = mapped_column(Boolean, default=True)
+    actualizado_el: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProspectoCamilaPreferencia(Base):
+    __tablename__ = "prospectos_camila_preferencias"
+    __table_args__ = (
+        Index("ix_prospectos_camila_pref_correo", "correo"),
+        Index("ix_prospectos_camila_pref_token", "unsubscribe_token"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    correo: Mapped[str] = mapped_column(String(255), unique=True)
+    unsubscribe_token: Mapped[str] = mapped_column(String(120), unique=True)
+    no_recibir_mas: Mapped[bool] = mapped_column(Boolean, default=False)
+    desuscrito_el: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class LogCorreoProspecto(Base):
+    __tablename__ = "prospectos_camila_logs"
+    __table_args__ = (
+        Index("ix_prospectos_camila_logs_enviado_el", "enviado_el"),
+        Index("ix_prospectos_camila_logs_destinatario", "destinatario"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    camila_log_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    destinatario: Mapped[str] = mapped_column(String(255))
+    razon_social: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    asunto: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    cuerpo_enviado: Mapped[str] = mapped_column(Text)
+    estado: Mapped[str] = mapped_column(String(50), default="ENVIADO")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    enviado_el: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class CarritoCompra(Base):
     __tablename__ = "carritos_compras"
     __table_args__ = (
@@ -632,6 +680,28 @@ class TicketHistorial(Base):
 
     ticket: Mapped["Ticket"] = relationship("Ticket", back_populates="historial")
     usuario: Mapped[Usuario | None] = relationship("Usuario", foreign_keys=[usuario_id])
+
+
+class DefontanaLog(AuditMixin, Base):
+    __tablename__ = "defontana_logs"
+    __table_args__ = (
+        Index("ix_defontana_logs_pedido_id", "pedido_id"),
+        Index("ix_defontana_logs_tipo_estado", "tipo_operacion", "estado"),
+        Index("ix_defontana_logs_created_at", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    pedido_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("pedidos.id", ondelete="SET NULL"), nullable=True
+    )
+    tipo_operacion: Mapped[str] = mapped_column(String(30))  # "PEDIDO", "PRODUCTO", "CLIENTE"
+    accion: Mapped[str] = mapped_column(String(60))  # "SINCRONIZAR_PEDIDO", "ACTUALIZAR_PEDIDO", "CREAR_PRODUCTO", etc.
+    referencia: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    folio: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    estado: Mapped[str] = mapped_column(String(30))  # "EXITOSO", "FALLIDO"
+    mensaje: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duracion_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 

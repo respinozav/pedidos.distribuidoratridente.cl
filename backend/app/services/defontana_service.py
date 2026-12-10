@@ -1,19 +1,81 @@
 import logging
 import threading
 import time
+import traceback
 from datetime import datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import select
-from sqlalchemy.orm import selectinload
+from sqlalchemy import event, inspect as sa_inspect, select
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+
+def record_defontana_log(
+    *,
+    tipo_operacion: str,
+    accion: str,
+    estado: str,
+    referencia: str | None = None,
+    folio: str | None = None,
+    mensaje: str | None = None,
+    error: str | None = None,
+    duracion_ms: int | None = None,
+    pedido_id: UUID | None = None,
+    session_hint: Any = None,
+) -> None:
+    """Persiste un evento de auditoría Defontana en una sesión independiente sin afectar el flujo principal."""
+    if session_hint is not None and not isinstance(session_hint, Session):
+        return
+    try:
+        from app.core.database import SessionLocal
+        from app.models.entities import DefontanaLog
+
+        with SessionLocal() as log_db:
+            if not hasattr(log_db, "add"):
+                return
+            if hasattr(log_db, "info"):
+                log_db.info["_skip_defontana_hooks"] = True
+            entry = DefontanaLog(
+                pedido_id=pedido_id,
+                tipo_operacion=str(tipo_operacion)[:30],
+                accion=str(accion)[:60],
+                referencia=str(referencia)[:255] if referencia else None,
+                folio=str(folio)[:120] if folio else None,
+                estado=str(estado)[:30],
+                mensaje=mensaje,
+                error=error,
+                duracion_ms=duracion_ms,
+            )
+            log_db.add(entry)
+            log_db.commit()
+    except Exception as exc:
+        logger.warning("No se pudo guardar log de Defontana (%s/%s): %s", tipo_operacion, accion, exc)
+
+
+def _format_rut_variants(rut: str) -> tuple[str, str]:
+    """Retorna (rut_sin_puntos, rut_con_puntos) normalizados en mayúsculas."""
+    clean = str(rut).strip().upper().replace(" ", "")
+    rut_no_dots = clean.replace(".", "")
+    parts = rut_no_dots.split("-")
+    if len(parts) == 2 and parts[0]:
+        body, dv = parts
+        formatted_body = ""
+        for i, ch in enumerate(reversed(body)):
+            if i > 0 and i % 3 == 0:
+                formatted_body = "." + formatted_body
+            formatted_body = ch + formatted_body
+        rut_with_dots = f"{formatted_body}-{dv}"
+    else:
+        rut_with_dots = clean
+    return rut_no_dots, rut_with_dots
 
 # Token en memoria para reutilizar entre llamadas
 _CACHED_TOKEN: str | None = None
@@ -86,10 +148,18 @@ class DefontanaService:
     def test_connection(self) -> dict[str, Any]:
         """Verifica la conectividad y validez de las credenciales con Defontana ERP."""
         if not self.is_configured():
+            msg = "Defontana no está configurada en las variables de entorno."
+            record_defontana_log(
+                tipo_operacion="CONEXION",
+                accion="PROBAR_CONEXION",
+                estado="OMITIDO",
+                referencia=self.base_url,
+                mensaje=msg,
+            )
             return {
                 "configured": False,
                 "connected": False,
-                "message": "Defontana no está configurada en las variables de entorno.",
+                "message": msg,
                 "details": {
                     "base_url": self.base_url,
                     "has_client_id": bool(self.client_id),
@@ -98,12 +168,23 @@ class DefontanaService:
                     "has_password": bool(self.password),
                 },
             }
+        t_start = time.perf_counter()
         try:
             token = self.get_token(force_refresh=True)
+            dur_ms = int((time.perf_counter() - t_start) * 1000)
+            msg = "Conexión a Defontana ERP exitosa."
+            record_defontana_log(
+                tipo_operacion="CONEXION",
+                accion="PROBAR_CONEXION",
+                estado="EXITOSO",
+                referencia=f"{self.company_id} ({self.user})",
+                mensaje=msg,
+                duracion_ms=dur_ms,
+            )
             return {
                 "configured": True,
                 "connected": True,
-                "message": "Conexión a Defontana ERP exitosa.",
+                "message": msg,
                 "details": {
                     "base_url": self.base_url,
                     "client_id": self.client_id,
@@ -113,6 +194,16 @@ class DefontanaService:
                 },
             }
         except Exception as exc:
+            dur_ms = int((time.perf_counter() - t_start) * 1000)
+            record_defontana_log(
+                tipo_operacion="CONEXION",
+                accion="PROBAR_CONEXION",
+                estado="FALLIDO",
+                referencia=f"{self.company_id} ({self.user})",
+                mensaje=f"Error de conexión con Defontana ERP: {str(exc)}",
+                error=traceback.format_exc(),
+                duracion_ms=dur_ms,
+            )
             return {
                 "configured": True,
                 "connected": False,
@@ -178,23 +269,7 @@ class DefontanaService:
         if not rut:
             return None
 
-        # Limpiar y preparar formatos
-        clean = rut.strip().upper().replace(" ", "")
-        rut_no_dots = clean.replace(".", "")
-        
-        # Calcular formato con puntos
-        parts = rut_no_dots.split("-")
-        if len(parts) == 2:
-            body, dv = parts
-            formatted_body = ""
-            for i, ch in enumerate(reversed(body)):
-                if i > 0 and i % 3 == 0:
-                    formatted_body = "." + formatted_body
-                formatted_body = ch + formatted_body
-            rut_with_dots = f"{formatted_body}-{dv}"
-        else:
-            rut_with_dots = clean
-
+        rut_no_dots, rut_with_dots = _format_rut_variants(rut)
         candidates = [rut_no_dots, rut_with_dots] if rut_no_dots != rut_with_dots else [rut_no_dots]
 
         for code in candidates:
@@ -220,7 +295,13 @@ class DefontanaService:
             except Exception as e:
                 logger.warning("Error buscando cliente con RUT %s en Defontana: %s", code, e)
 
-    def create_client(self, cliente: Any, direccion: Any = None) -> dict[str, Any] | None:
+    def create_client(
+        self,
+        cliente: Any,
+        direccion: Any = None,
+        *,
+        session_hint: Any = None,
+    ) -> dict[str, Any] | None:
         """
         Registra un cliente en Defontana mediante POST /api/Sale/SaveClient.
         Acepta un modelo Cliente (o dict/SimpleNamespace) y opcionalmente Direccion.
@@ -230,24 +311,24 @@ class DefontanaService:
             return None
 
         rut = getattr(cliente, "rut", None) or (cliente.get("rut") if isinstance(cliente, dict) else None)
-        if not rut:
+        name_fallback = (
+            getattr(cliente, "nombre", None)
+            or (cliente.get("nombre") if isinstance(cliente, dict) else None)
+            or "Cliente sin RUT"
+        )
+        if not rut or not str(rut).strip():
             logger.warning("No se puede registrar cliente en Defontana sin RUT.")
+            record_defontana_log(
+                tipo_operacion="CLIENTE",
+                accion="CREAR_CLIENTE",
+                estado="OMITIDO",
+                referencia=str(name_fallback),
+                mensaje="Cliente sin RUT; no se puede registrar en Defontana.",
+                session_hint=session_hint,
+            )
             return None
 
-        # Limpiar y formatear RUT
-        clean = str(rut).strip().upper().replace(" ", "")
-        rut_no_dots = clean.replace(".", "")
-        parts = rut_no_dots.split("-")
-        if len(parts) == 2:
-            body, dv = parts
-            formatted_body = ""
-            for i, ch in enumerate(reversed(body)):
-                if i > 0 and i % 3 == 0:
-                    formatted_body = "." + formatted_body
-                formatted_body = ch + formatted_body
-            rut_formatted = f"{formatted_body}-{dv}"
-        else:
-            rut_formatted = clean
+        _, rut_formatted = _format_rut_variants(rut)
 
         name = (
             getattr(cliente, "nombre", None)
@@ -287,6 +368,7 @@ class DefontanaService:
         }
 
         url = f"{self.base_url}/api/Sale/SaveClient"
+        t_start = time.perf_counter()
         try:
             headers = self._get_headers()
             with httpx.Client(timeout=20.0) as client_http:
@@ -297,10 +379,20 @@ class DefontanaService:
                 resp.raise_for_status()
                 data = resp.json()
 
-            success = data.get("success", False)
-            msg = data.get("message") or data.get("exceptionMessage")
+            dur_ms = int((time.perf_counter() - t_start) * 1000)
+            success = bool(data.get("success", False) or data.get("isSuccess", False)) if isinstance(data, dict) else False
+            msg = (data.get("message") or data.get("exceptionMessage")) if isinstance(data, dict) else str(data)
             if success:
                 logger.info("Cliente %s (%s) creado exitosamente en Defontana: %s", rut_formatted, name, msg)
+                record_defontana_log(
+                    tipo_operacion="CLIENTE",
+                    accion="CREAR_CLIENTE",
+                    estado="EXITOSO",
+                    referencia=f"{rut_formatted} - {name}",
+                    mensaje=msg or f"Cliente {rut_formatted} creado exitosamente en Defontana.",
+                    duracion_ms=dur_ms,
+                    session_hint=session_hint,
+                )
                 return {
                     "fileID": rut_formatted,
                     "legalCode": rut_formatted,
@@ -309,12 +401,40 @@ class DefontanaService:
                 }
             else:
                 logger.warning("Defontana respondió no exitoso al crear cliente %s: %s", rut_formatted, msg)
+                record_defontana_log(
+                    tipo_operacion="CLIENTE",
+                    accion="CREAR_CLIENTE",
+                    estado="FALLIDO",
+                    referencia=f"{rut_formatted} - {name}",
+                    mensaje=f"Defontana rechazó la creación del cliente {rut_formatted}.",
+                    error=str(msg or data),
+                    duracion_ms=dur_ms,
+                    session_hint=session_hint,
+                )
                 return self.resolve_client(rut_formatted)
         except Exception as e:
+            dur_ms = int((time.perf_counter() - t_start) * 1000)
             logger.exception("Error al crear cliente con RUT %s en Defontana: %s", rut_formatted, e)
+            record_defontana_log(
+                tipo_operacion="CLIENTE",
+                accion="CREAR_CLIENTE",
+                estado="FALLIDO",
+                referencia=f"{rut_formatted} - {name}",
+                mensaje=f"Excepción al crear cliente {rut_formatted}: {_extract_defontana_error(e)}",
+                error=traceback.format_exc(),
+                duracion_ms=dur_ms,
+                session_hint=session_hint,
+            )
             return None
 
-    def update_client(self, cliente: Any, direccion: Any = None, client_data: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    def update_client(
+        self,
+        cliente: Any,
+        direccion: Any = None,
+        client_data: dict[str, Any] | None = None,
+        *,
+        session_hint: Any = None,
+    ) -> dict[str, Any] | None:
         """
         Actualiza los datos (especialmente la dirección de despacho y contacto) de un cliente en Defontana
         mediante POST /api/Sale/UpdateClient.
@@ -325,24 +445,24 @@ class DefontanaService:
             return None
 
         rut = getattr(cliente, "rut", None) or (cliente.get("rut") if isinstance(cliente, dict) else None)
-        if not rut:
+        name_fallback = (
+            getattr(cliente, "nombre", None)
+            or (cliente.get("nombre") if isinstance(cliente, dict) else None)
+            or "Cliente sin RUT"
+        )
+        if not rut or not str(rut).strip():
             logger.warning("No se puede actualizar cliente en Defontana sin RUT.")
+            record_defontana_log(
+                tipo_operacion="CLIENTE",
+                accion="ACTUALIZAR_CLIENTE",
+                estado="OMITIDO",
+                referencia=str(name_fallback),
+                mensaje="Cliente sin RUT; no se puede actualizar en Defontana.",
+                session_hint=session_hint,
+            )
             return None
 
-        # Limpiar y formatear RUT
-        clean = str(rut).strip().upper().replace(" ", "")
-        rut_no_dots = clean.replace(".", "")
-        parts = rut_no_dots.split("-")
-        if len(parts) == 2:
-            body, dv = parts
-            formatted_body = ""
-            for i, ch in enumerate(reversed(body)):
-                if i > 0 and i % 3 == 0:
-                    formatted_body = "." + formatted_body
-                formatted_body = ch + formatted_body
-            rut_formatted = f"{formatted_body}-{dv}"
-        else:
-            rut_formatted = clean
+        _, rut_formatted = _format_rut_variants(rut)
 
         file_id = (
             (client_data.get("fileID") if client_data else None)
@@ -401,6 +521,7 @@ class DefontanaService:
         }
 
         url = f"{self.base_url}/api/Sale/UpdateClient"
+        t_start = time.perf_counter()
         try:
             headers = self._get_headers()
             with httpx.Client(timeout=20.0) as client_http:
@@ -411,8 +532,9 @@ class DefontanaService:
                 resp.raise_for_status()
                 data = resp.json()
 
-            success = data.get("success", False)
-            msg = data.get("message") or data.get("exceptionMessage")
+            dur_ms = int((time.perf_counter() - t_start) * 1000)
+            success = bool(data.get("success", False) or data.get("isSuccess", False)) if isinstance(data, dict) else False
+            msg = (data.get("message") or data.get("exceptionMessage")) if isinstance(data, dict) else str(data)
             if success:
                 logger.info(
                     "Cliente %s (%s) actualizado exitosamente en Defontana con dirección '%s, %s'",
@@ -421,13 +543,107 @@ class DefontanaService:
                     address,
                     district,
                 )
+                record_defontana_log(
+                    tipo_operacion="CLIENTE",
+                    accion="ACTUALIZAR_CLIENTE",
+                    estado="EXITOSO",
+                    referencia=f"{rut_formatted} - {name}",
+                    mensaje=f"Cliente actualizado en Defontana ({address}, {district}).",
+                    duracion_ms=dur_ms,
+                    session_hint=session_hint,
+                )
                 return data
             else:
                 logger.warning("Defontana respondió no exitoso al actualizar cliente %s: %s", rut_formatted, msg)
+                record_defontana_log(
+                    tipo_operacion="CLIENTE",
+                    accion="ACTUALIZAR_CLIENTE",
+                    estado="FALLIDO",
+                    referencia=f"{rut_formatted} - {name}",
+                    mensaje=f"Defontana rechazó actualización del cliente {rut_formatted}.",
+                    error=str(msg or data),
+                    duracion_ms=dur_ms,
+                    session_hint=session_hint,
+                )
                 return None
         except Exception as e:
+            dur_ms = int((time.perf_counter() - t_start) * 1000)
             logger.warning("Error al actualizar cliente con RUT %s en Defontana: %s", rut_formatted, e)
+            record_defontana_log(
+                tipo_operacion="CLIENTE",
+                accion="ACTUALIZAR_CLIENTE",
+                estado="FALLIDO",
+                referencia=f"{rut_formatted} - {name}",
+                mensaje=f"Error al actualizar cliente {rut_formatted}: {_extract_defontana_error(e)}",
+                error=traceback.format_exc(),
+                duracion_ms=dur_ms,
+                session_hint=session_hint,
+            )
             return None
+
+    def sync_client(
+        self,
+        cliente: Any,
+        direccion: Any = None,
+        *,
+        action: str = "SINCRONIZAR_CLIENTE",
+        session_hint: Any = None,
+    ) -> tuple[bool, str | None]:
+        """
+        Sincroniza un cliente (y opcionalmente su dirección) con Defontana ERP,
+        garantizando que todo resultado (éxito, rechazo, omisión o excepción) quede auditado en defontana_logs.
+        """
+        if not cliente:
+            return False, "Cliente no especificado"
+
+        rut = getattr(cliente, "rut", None) or (cliente.get("rut") if isinstance(cliente, dict) else None)
+        name = getattr(cliente, "nombre", None) or (cliente.get("nombre") if isinstance(cliente, dict) else None)
+        rut_str = str(rut).strip() if rut else ""
+        ref = f"{rut_str} - {name}" if rut_str and name else (rut_str or str(name or getattr(cliente, "id", "") or "Cliente"))
+
+        if not self.is_configured():
+            msg = "Defontana ERP no está configurada; sincronización de cliente omitida."
+            record_defontana_log(
+                tipo_operacion="CLIENTE",
+                accion=action,
+                estado="OMITIDO",
+                referencia=ref,
+                mensaje=msg,
+                session_hint=session_hint,
+            )
+            return False, msg
+
+        if not rut_str:
+            msg = "Cliente sin RUT; sincronización con Defontana ERP omitida."
+            record_defontana_log(
+                tipo_operacion="CLIENTE",
+                accion=action,
+                estado="OMITIDO",
+                referencia=ref,
+                mensaje=msg,
+                session_hint=session_hint,
+            )
+            return False, msg
+
+        try:
+            client_data = self.resolve_client(rut_str)
+            if client_data:
+                res = self.update_client(cliente, direccion, client_data=client_data, session_hint=session_hint)
+                return (res is not None), (None if res is not None else "No se pudo actualizar el cliente en Defontana")
+            res = self.create_client(cliente, direccion, session_hint=session_hint)
+            return (res is not None), (None if res is not None else "No se pudo crear el cliente en Defontana")
+        except Exception as exc:
+            logger.warning("Error al sincronizar cliente %s en Defontana: %s", rut_str, exc)
+            record_defontana_log(
+                tipo_operacion="CLIENTE",
+                accion=action,
+                estado="FALLIDO",
+                referencia=ref,
+                mensaje=f"Excepción al sincronizar cliente {rut_str} en Defontana: {_extract_defontana_error(exc)}",
+                error=traceback.format_exc(),
+                session_hint=session_hint,
+            )
+            return False, str(exc)
 
     def resolve_product(self, code: str) -> dict[str, Any] | None:
         """Busca un producto por su código en Defontana."""
@@ -575,6 +791,7 @@ class DefontanaService:
         code_str = str(code).strip()
         name_str = str(name).strip()[:180]
         price_val = float(price)
+        t_start = time.perf_counter()
 
         try:
             # 1. Intentar resolver producto existente en Defontana
@@ -615,8 +832,19 @@ class DefontanaService:
                     return self._create_product_defontana(code_str, name_str, price_val, category_name)
 
                 if not success:
+                    dur_ms = int((time.perf_counter() - t_start) * 1000)
+                    err_text = msg or "Defontana rechazó la actualización del producto"
                     logger.warning("Defontana UpdateProduct falló para código %s: %s", code_str, msg)
-                    return False, msg or "Defontana rechazó la actualización del producto"
+                    record_defontana_log(
+                        tipo_operacion="PRODUCTO",
+                        accion="ACTUALIZAR_PRODUCTO",
+                        estado="FALLIDO",
+                        referencia=f"{code_str} - {name_str}",
+                        mensaje=f"Defontana rechazó la actualización del producto {code_str}.",
+                        error=err_text,
+                        duracion_ms=dur_ms,
+                    )
+                    return False, err_text
 
                 # Actualizar también listas de precios asociadas si existen
                 price_lists = existing.get("priceListDetail") or []
@@ -626,7 +854,23 @@ class DefontanaService:
                         pl_id = pl["priceList"].get("priceListID")
                     if pl_id is not None:
                         try:
-                            self.save_product_price_list(pl_id, code_str, price_val)
+                            pl_res = self.save_product_price_list(pl_id, code_str, price_val)
+                            if isinstance(pl_res, dict) and pl_res.get("success") is False:
+                                pl_msg = self._extract_defontana_error(pl_res)
+                                logger.warning(
+                                    "Defontana rechazó lista de precios %s para producto %s: %s",
+                                    pl_id,
+                                    code_str,
+                                    pl_msg,
+                                )
+                                record_defontana_log(
+                                    tipo_operacion="PRODUCTO",
+                                    accion="ACTUALIZAR_LISTA_PRECIOS",
+                                    estado="FALLIDO",
+                                    referencia=f"{code_str} - {name_str}",
+                                    mensaje=f"Defontana rechazó actualización de lista de precios {pl_id} para producto {code_str}.",
+                                    error=pl_msg,
+                                )
                         except Exception as exc:
                             logger.warning(
                                 "Error actualizando lista de precios %s para producto %s: %s",
@@ -634,14 +878,41 @@ class DefontanaService:
                                 code_str,
                                 exc,
                             )
+                            record_defontana_log(
+                                tipo_operacion="PRODUCTO",
+                                accion="ACTUALIZAR_LISTA_PRECIOS",
+                                estado="FALLIDO",
+                                referencia=f"{code_str} - {name_str}",
+                                mensaje=f"Error actualizando lista de precios {pl_id} para producto {code_str}: {str(exc)}",
+                                error=traceback.format_exc(),
+                            )
 
+                dur_ms = int((time.perf_counter() - t_start) * 1000)
                 logger.info("Producto %s actualizado exitosamente en Defontana con precio %s", code_str, price_val)
+                record_defontana_log(
+                    tipo_operacion="PRODUCTO",
+                    accion="ACTUALIZAR_PRODUCTO",
+                    estado="EXITOSO",
+                    referencia=f"{code_str} - {name_str}",
+                    mensaje=f"Producto {code_str} actualizado en Defontana (precio: {price_val}).",
+                    duracion_ms=dur_ms,
+                )
                 return True, None
 
             # 3. Si no existe en Defontana, crearlo con SaveProduct
             return self._create_product_defontana(code_str, name_str, price_val, category_name)
         except Exception as e:
+            dur_ms = int((time.perf_counter() - t_start) * 1000)
             logger.exception("Error al sincronizar producto %s con Defontana: %s", code_str, e)
+            record_defontana_log(
+                tipo_operacion="PRODUCTO",
+                accion="SINCRONIZAR_PRODUCTO",
+                estado="FALLIDO",
+                referencia=f"{code_str} - {name_str}",
+                mensaje=f"Error al sincronizar producto {code_str}: {str(e)}",
+                error=traceback.format_exc(),
+                duracion_ms=dur_ms,
+            )
             return False, str(e)
 
     @staticmethod
@@ -727,6 +998,7 @@ class DefontanaService:
         if cat_id is not None:
             save_payload["categoryID"] = int(cat_id)
 
+        t_start = time.perf_counter()
         try:
             res = self.save_product(save_payload)
             success = bool(res.get("success", False) or res.get("isSuccess", False)) if isinstance(res, dict) else False
@@ -751,25 +1023,84 @@ class DefontanaService:
                 res2 = self.update_product_defontana(update_payload)
                 success2 = bool(res2.get("success", False) or res2.get("isSuccess", False)) if isinstance(res2, dict) else False
                 msg2 = self._extract_defontana_error(res2) if isinstance(res2, dict) else ""
+                dur_ms = int((time.perf_counter() - t_start) * 1000)
                 if success2:
                     logger.info("Producto %s actualizado vía UpdateProduct tras detectar que ya existía", code)
+                    record_defontana_log(
+                        tipo_operacion="PRODUCTO",
+                        accion="CREAR_PRODUCTO",
+                        estado="EXITOSO",
+                        referencia=f"{code_str} - {name_str}",
+                        mensaje=f"Producto {code_str} actualizado en Defontana tras detectar existencia previa.",
+                        duracion_ms=dur_ms,
+                    )
                     return True, str(code).strip().upper(), None
-                return False, None, msg2 or "Defontana rechazó la actualización del producto"
+                err_text = msg2 or "Defontana rechazó la actualización del producto"
+                record_defontana_log(
+                    tipo_operacion="PRODUCTO",
+                    accion="CREAR_PRODUCTO",
+                    estado="FALLIDO",
+                    referencia=f"{code_str} - {name_str}",
+                    mensaje=f"Defontana rechazó el producto {code_str}.",
+                    error=err_text,
+                    duracion_ms=dur_ms,
+                )
+                return False, None, err_text
 
             if not success:
+                dur_ms = int((time.perf_counter() - t_start) * 1000)
+                err_text = msg or "Defontana rechazó la creación del producto"
                 logger.warning("Defontana SaveProduct falló al crear producto '%s': %s", name_str, msg)
-                return False, None, msg or "Defontana rechazó la creación del producto"
+                record_defontana_log(
+                    tipo_operacion="PRODUCTO",
+                    accion="CREAR_PRODUCTO",
+                    estado="FALLIDO",
+                    referencia=f"{code_str} - {name_str}",
+                    mensaje=f"Defontana rechazó la creación del producto {code_str}.",
+                    error=err_text,
+                    duracion_ms=dur_ms,
+                )
+                return False, None, err_text
 
             # Extraer el código devuelto por Defontana
             assigned_code = self._extract_code_from_product_response(res) or (str(code).strip().upper() if code else None)
+            dur_ms = int((time.perf_counter() - t_start) * 1000)
             if not assigned_code:
+                err_text = "Defontana confirmó la creación pero no retornó el código asignado"
                 logger.error("Defontana respondió exitoso pero no retornó el código del producto: %s", res)
-                return False, None, "Defontana confirmó la creación pero no retornó el código asignado"
+                record_defontana_log(
+                    tipo_operacion="PRODUCTO",
+                    accion="CREAR_PRODUCTO",
+                    estado="FALLIDO",
+                    referencia=f"{code_str} - {name_str}",
+                    mensaje="Respuesta sin código asignado desde Defontana.",
+                    error=f"{err_text}: {res}",
+                    duracion_ms=dur_ms,
+                )
+                return False, None, err_text
 
             logger.info("Producto '%s' creado exitosamente en Defontana con código asignado: %s", name_str, assigned_code)
+            record_defontana_log(
+                tipo_operacion="PRODUCTO",
+                accion="CREAR_PRODUCTO",
+                estado="EXITOSO",
+                referencia=f"{assigned_code} - {name_str}",
+                mensaje=f"Producto creado en Defontana con código {assigned_code}.",
+                duracion_ms=dur_ms,
+            )
             return True, assigned_code, None
         except Exception as e:
+            dur_ms = int((time.perf_counter() - t_start) * 1000)
             logger.exception("Error al crear producto '%s' en Defontana: %s", name_str, e)
+            record_defontana_log(
+                tipo_operacion="PRODUCTO",
+                accion="CREAR_PRODUCTO",
+                estado="FALLIDO",
+                referencia=f"{code_str} - {name_str}",
+                mensaje=f"Excepción al crear producto {code_str}: {str(e)}",
+                error=traceback.format_exc(),
+                duracion_ms=dur_ms,
+            )
             return False, None, str(e)
 
     def _create_product_defontana(
@@ -837,6 +1168,9 @@ class DefontanaService:
         "orderRecDesGlobal",
         "customFields",
     }
+
+    # Delegación aislada para preservar legalCode/dataBilling y reintento de RUT en UpdateClient
+    from app.services.defontana_address_sync import update_client_resilient as update_client
 
     def get_order(self, number: int | str) -> dict[str, Any]:
         """Consulta la información y líneas de un pedido en Defontana vía GET /api/Order/Get?number={number}."""
@@ -946,6 +1280,15 @@ class DefontanaService:
         """
         if not self.is_configured():
             logger.info("Defontana API no está configurada en .env; omitiendo sincronización.")
+            record_defontana_log(
+                tipo_operacion="PEDIDO",
+                accion="ACTUALIZAR_PEDIDO" if is_update else "SINCRONIZAR_PEDIDO",
+                estado="OMITIDO",
+                referencia=f"Pedido #{str(order_id).split('-')[0].upper()}",
+                mensaje="Defontana API no está configurada; sincronización de pedido omitida.",
+                pedido_id=order_id,
+                session_hint=session,
+            )
             return None, "Defontana no configurada"
 
         if session is not None:
@@ -965,6 +1308,7 @@ class DefontanaService:
     ) -> tuple[int | None, str | None]:
         from app.models.entities import DetallePedido, Pedido, Producto
 
+        t_start = time.perf_counter()
         order = session.scalar(
             select(Pedido)
             .options(
@@ -975,7 +1319,19 @@ class DefontanaService:
             .where(Pedido.id == order_id)
         )
         if not order:
-            return None, f"Pedido {order_id} no encontrado"
+            err_msg = f"Pedido {order_id} no encontrado"
+            record_defontana_log(
+                tipo_operacion="PEDIDO",
+                accion="ACTUALIZAR_PEDIDO" if is_update else "SINCRONIZAR_PEDIDO",
+                estado="FALLIDO",
+                referencia=f"Pedido #{str(order_id).split('-')[0].upper()}",
+                mensaje=err_msg,
+                error=err_msg,
+                duracion_ms=int((time.perf_counter() - t_start) * 1000),
+                pedido_id=order_id,
+                session_hint=session,
+            )
+            return None, err_msg
 
         # Asegurar que order.detalles refleje datos frescos de la BD con productos cargados
         if hasattr(session, "expire") and hasattr(order, "_sa_instance_state"):
@@ -1034,52 +1390,23 @@ class DefontanaService:
         dispatch_city = city_val or dist_val or "Santiago"
         dispatch_full = f"{dispatch_address}, {dispatch_district}" if addr_val else "Sin dirección registrada"
 
-        client_data = None
-        if order.cliente and order.cliente.rut:
-            client_data = self.resolve_client(order.cliente.rut)
-            if not client_data:
-                logger.info(
-                    "Cliente RUT %s no encontrado en Defontana. Registrando cliente automáticamente...",
-                    order.cliente.rut,
-                )
-                created_data = self.create_client(order.cliente, order.direccion)
-                if created_data:
-                    resolved = self.resolve_client(order.cliente.rut)
-                    client_data = resolved or created_data
-            elif order.direccion:
-                def_address = (client_data.get("address") or "").strip()
-                def_district = (client_data.get("district") or "").strip()
+        from app.services.defontana_address_sync import sync_order_client_address_before_save
 
-                address_differs = (
-                    addr_val and (
-                        def_address.lower() != addr_val.lower()
-                        or (dist_val and def_district.lower() != dist_val.lower())
-                    )
-                )
-
-                if address_differs or not def_address or def_address == "Sin Dirección":
-                    logger.info(
-                        "Dirección de despacho del pedido ('%s, %s') no coincide o no existe en Defontana ('%s, %s') para cliente %s. Actualizando cliente en Defontana...",
-                        addr_val,
-                        dist_val,
-                        def_address,
-                        def_district,
-                        order.cliente.rut,
-                    )
-                    try:
-                        update_res = self.update_client(order.cliente, order.direccion, client_data=client_data)
-                        if update_res:
-                            client_data["address"] = dispatch_address
-                            client_data["district"] = dispatch_district
-                            client_data["city"] = dispatch_city
-                    except Exception as exc:
-                        logger.warning("No se pudo actualizar la dirección del cliente %s en Defontana: %s", order.cliente.rut, exc)
-                else:
-                    logger.info(
-                        "Cliente RUT %s ya cuenta con la dirección de despacho '%s' en Defontana.",
-                        order.cliente.rut,
-                        dispatch_full,
-                    )
+        client_data, client_addr_err = sync_order_client_address_before_save(
+            self,
+            order,
+            session,
+            addr_val=addr_val,
+            dist_val=dist_val,
+            city_val=city_val,
+            dispatch_address=dispatch_address,
+            dispatch_district=dispatch_district,
+            dispatch_city=dispatch_city,
+            dispatch_full=dispatch_full,
+            auto_commit=auto_commit,
+        )
+        if client_addr_err is not None:
+            return None, client_addr_err
 
         client_file_id = (
             (client_data.get("fileID") if client_data else None)
@@ -1158,7 +1485,22 @@ class DefontanaService:
             err_msg = f"Pedido {order_id} no contiene productos para facturar"
             order.defontana_sincronizado = False
             order.defontana_error = err_msg
-            session.commit()
+            if auto_commit:
+                session.commit()
+            order_ref = f"Pedido #{str(order.id).split('-')[0].upper()}"
+            if getattr(order, "cliente", None) and getattr(order.cliente, "nombre", None):
+                order_ref = f"{order_ref} ({order.cliente.nombre})"
+            record_defontana_log(
+                tipo_operacion="PEDIDO",
+                accion="ACTUALIZAR_PEDIDO" if is_update else "SINCRONIZAR_PEDIDO",
+                estado="FALLIDO",
+                referencia=order_ref,
+                mensaje=err_msg,
+                error=err_msg,
+                duracion_ms=int((time.perf_counter() - t_start) * 1000),
+                pedido_id=order.id,
+                session_hint=session,
+            )
             return None, err_msg
 
         errors = []
@@ -1411,7 +1753,7 @@ class DefontanaService:
                         err_msg = (
                             res_exento.get("message")
                             or res_exento.get("exceptionMessage")
-                            or res_afecto.get("description")
+                            or res_exento.get("description")
                             or res_exento.get("detail")
                             or str(res_exento)
                         )
@@ -1506,12 +1848,36 @@ class DefontanaService:
                         sync_ok = False
 
         # Actualizar estado del pedido
+        dur_ms = int((time.perf_counter() - t_start) * 1000)
         primary_folio = order.folio_defontana_afecto or order.folio_defontana
+        order_ref = f"Pedido #{str(order.id).split('-')[0].upper()}"
+        if getattr(order, "cliente", None) and getattr(order.cliente, "nombre", None):
+            order_ref = f"{order_ref} ({order.cliente.nombre})"
+
+        folio_parts = []
+        if order.folio_defontana_afecto:
+            folio_parts.append(f"33:{order.folio_defontana_afecto}")
+        if order.folio_defontana:
+            folio_parts.append(f"34:{order.folio_defontana}")
+        folio_str = " / ".join(folio_parts) if folio_parts else None
+        accion = "ACTUALIZAR_PEDIDO" if is_update else "SINCRONIZAR_PEDIDO"
+
         if sync_ok and not errors:
             order.defontana_sincronizado = True
             order.defontana_error = None
             if auto_commit:
                 session.commit()
+            record_defontana_log(
+                tipo_operacion="PEDIDO",
+                accion=accion,
+                estado="EXITOSO",
+                referencia=order_ref,
+                folio=folio_str,
+                mensaje=f"Pedido sincronizado correctamente en Defontana ({folio_str or 'sin folio'}).",
+                duracion_ms=dur_ms,
+                pedido_id=order.id,
+                session_hint=session,
+            )
             return primary_folio, None
         else:
             combined_err = " | ".join(errors)
@@ -1520,17 +1886,120 @@ class DefontanaService:
             if auto_commit:
                 session.commit()
             logger.warning("Fallo sincronización Defontana para pedido %s: %s", order_id, combined_err)
+            record_defontana_log(
+                tipo_operacion="PEDIDO",
+                accion=accion,
+                estado="FALLIDO",
+                referencia=order_ref,
+                folio=folio_str,
+                mensaje=f"Fallo al sincronizar {order_ref} en Defontana.",
+                error=combined_err,
+                duracion_ms=dur_ms,
+                pedido_id=order.id,
+                session_hint=session,
+            )
             return primary_folio, combined_err
 
 
 def dispatch_defontana_order_sync_in_background(order_id: UUID) -> None:
     """Envía la sincronización con Defontana en un hilo independiente para no bloquear la respuesta HTTP."""
     def _runner():
+        t_start = time.perf_counter()
         try:
             service = DefontanaService()
             service.sync_order(order_id)
         except Exception as e:
+            dur_ms = int((time.perf_counter() - t_start) * 1000)
             logger.exception("Excepción no controlada en sincronización Defontana para pedido %s: %s", order_id, e)
+            record_defontana_log(
+                tipo_operacion="PEDIDO",
+                accion="SINCRONIZAR_PEDIDO",
+                estado="FALLIDO",
+                referencia=f"Pedido #{str(order_id).split('-')[0].upper()}",
+                mensaje=f"Excepción no controlada al sincronizar pedido con Defontana: {str(e)}",
+                error=traceback.format_exc(),
+                duracion_ms=dur_ms,
+                pedido_id=order_id,
+            )
 
     thread = threading.Thread(target=_runner, daemon=True)
     thread.start()
+
+
+@event.listens_for(Session, "after_flush")
+def _defontana_track_cliente_changes(session: Session, flush_context: Any) -> None:
+    """Registra altas y cambios de datos de contacto/RUT de Cliente para sincronizar tras commit."""
+    if session.info.get("_skip_defontana_hooks"):
+        return
+    pending = session.info.setdefault("_defontana_pending_clients", [])
+    seen_ids = {item[0].id for item in pending}
+
+    for obj in session.new:
+        if obj.__class__.__name__ == "Cliente":
+            snap = SimpleNamespace(
+                id=getattr(obj, "id", None),
+                rut=getattr(obj, "rut", None),
+                nombre=getattr(obj, "nombre", None),
+                correo=getattr(obj, "correo", None),
+                celular=getattr(obj, "celular", None),
+            )
+            if snap.id not in seen_ids:
+                pending.append((snap, "CREAR_CLIENTE"))
+                seen_ids.add(snap.id)
+
+    for obj in session.dirty:
+        if obj.__class__.__name__ == "Cliente" and getattr(obj, "eliminado_at", None) is None:
+            insp = sa_inspect(obj)
+            relevant_changed = any(
+                insp.attrs[attr].history.has_changes()
+                for attr in ("rut", "nombre", "correo", "celular")
+                if attr in insp.attrs
+            )
+            if relevant_changed:
+                snap = SimpleNamespace(
+                    id=getattr(obj, "id", None),
+                    rut=getattr(obj, "rut", None),
+                    nombre=getattr(obj, "nombre", None),
+                    correo=getattr(obj, "correo", None),
+                    celular=getattr(obj, "celular", None),
+                )
+                if snap.id not in seen_ids:
+                    pending.append((snap, "ACTUALIZAR_CLIENTE"))
+                    seen_ids.add(snap.id)
+
+
+@event.listens_for(Session, "after_rollback")
+def _defontana_clear_pending_clientes(session: Session) -> None:
+    """Descarta clientes pendientes si la transacción fue revertida."""
+    session.info.pop("_defontana_pending_clients", None)
+
+
+@event.listens_for(Session, "after_commit")
+def _defontana_sync_committed_clientes(session: Session) -> None:
+    """Sincroniza con Defontana y registra en defontana_logs los clientes confirmados en BD."""
+    pending = session.info.pop("_defontana_pending_clients", None)
+    if not pending or session.info.get("_skip_defontana_hooks"):
+        return
+
+    service = DefontanaService()
+    for cliente_snap, action in pending:
+        principal_addr = None
+        if getattr(cliente_snap, "id", None) is not None and action == "ACTUALIZAR_CLIENTE":
+            try:
+                from app.core.database import SessionLocal
+                from app.models.entities import Direccion
+
+                with SessionLocal() as addr_db:
+                    addr_db.info["_skip_defontana_hooks"] = True
+                    principal_addr = addr_db.scalar(
+                        select(Direccion)
+                        .where(Direccion.cliente_id == cliente_snap.id, Direccion.activo.is_(True))
+                        .order_by(Direccion.principal.desc())
+                        .limit(1)
+                    )
+            except Exception:
+                principal_addr = None
+        try:
+            service.sync_client(cliente_snap, principal_addr, action=action)
+        except Exception as exc:
+            logger.warning("Error en hook post-commit Defontana para cliente %s: %s", getattr(cliente_snap, "rut", None), exc)

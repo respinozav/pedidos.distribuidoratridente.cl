@@ -77,40 +77,61 @@ export default function ModalPlantillaEmail({
       const hoy = new Date();
       const fechaVenc = new Date(hoy.setDate(hoy.getDate() + 1)).toLocaleDateString("es-CL");
 
-      const asuntoRenderizado = asunto
-        .replaceAll("{{nombre}}", "Juan Pérez (Prueba)")
-        .replaceAll("{{dias_credito}}", "30")
-        .replaceAll("{{fecha_vencimiento}}", fechaVenc);
+      const isProspecto = tipo === "PROSPECTO";
+      const asuntoRenderizado = isProspecto
+        ? asunto
+            .replaceAll("{{nombre}}", "Minimarket La Esquina (Prueba)")
+            .replaceAll("{{correo}}", email.trim())
+            .replaceAll("{{whatsapp}}", "+56912345678")
+        : asunto
+            .replaceAll("{{nombre}}", "Juan Pérez (Prueba)")
+            .replaceAll("{{dias_credito}}", "30")
+            .replaceAll("{{fecha_vencimiento}}", fechaVenc);
 
-      const cuerpoRenderizado = cuerpo
-        .replaceAll("{{nombre}}", "Juan Pérez")
-        .replaceAll("{{dias_credito}}", "30")
-        .replaceAll("{{dias_mora}}", "5")
-        .replaceAll("{{fecha_vencimiento}}", fechaVenc);
+      const cuerpoRenderizado = isProspecto
+        ? cuerpo
+            .replaceAll("{{nombre}}", "Minimarket La Esquina")
+            .replaceAll("{{correo}}", email.trim())
+            .replaceAll("{{whatsapp}}", "+56912345678")
+        : cuerpo
+            .replaceAll("{{nombre}}", "Juan Pérez")
+            .replaceAll("{{dias_credito}}", "30")
+            .replaceAll("{{dias_mora}}", "5")
+            .replaceAll("{{fecha_vencimiento}}", fechaVenc);
 
       const isRecordatorio = tipo === "RECORDATORIO" || titulo?.toLowerCase().includes("recordatorio");
       const isAviso = tipo === "AVISO" || titulo?.toLowerCase().includes("aviso");
       const isVencido = tipo === "VENCIDO" || titulo?.toLowerCase().includes("vencido");
       
-      const topBarColor = isRecordatorio ? "#16a34a" : isAviso ? "#d97706" : "#dc2626";
-      const badgeBg = isRecordatorio ? "#dcfce7" : isAviso ? "#fef08a" : "#fee2e2";
-      const badgeText = isRecordatorio ? "#166534" : isAviso ? "#854d0e" : "#991b1b";
-      const badgeBorder = isRecordatorio ? "#86efac" : isAviso ? "#eab308" : "#f87171";
-      const badgeLabel = isRecordatorio
+      const topBarColor = isProspecto ? "#0284c7" : isRecordatorio ? "#16a34a" : isAviso ? "#d97706" : "#dc2626";
+      const badgeBg = isProspecto ? "#e0f2fe" : isRecordatorio ? "#dcfce7" : isAviso ? "#fef08a" : "#fee2e2";
+      const badgeText = isProspecto ? "#0369a1" : isRecordatorio ? "#166534" : isAviso ? "#854d0e" : "#991b1b";
+      const badgeBorder = isProspecto ? "#7dd3fc" : isRecordatorio ? "#86efac" : isAviso ? "#eab308" : "#f87171";
+      const badgeLabel = isProspecto
+        ? "✨ TE INVITAMOS A SER CLIENTE"
+        : isRecordatorio
         ? "⏰ RECORDATORIO PREVENTIVO DE CRÉDITO"
         : isAviso
         ? "⚠️ AVISO DE VENCIMIENTO DE CRÉDITO (HOY)"
         : "🚨 CRÉDITO VENCIDO / EN MORA";
       
-      const bodyBoxBg = isRecordatorio ? "#f0fdf4" : isAviso ? "#fffbeb" : "#fef2f2";
-      const bodyBoxBorder = isRecordatorio ? "#bbf7d0" : isAviso ? "#fde68a" : "#fecaca";
-      const bodyBoxLeftBorder = isRecordatorio ? "#16a34a" : isAviso ? "#d97706" : "#dc2626";
-      const bodyTextColor = isRecordatorio ? "#14532d" : isAviso ? "#78350f" : "#7f1d1d";
-      const headerTitle = isRecordatorio
+      const bodyBoxBg = isProspecto ? "#f0f9ff" : isRecordatorio ? "#f0fdf4" : isAviso ? "#fffbeb" : "#fef2f2";
+      const bodyBoxBorder = isProspecto ? "#bae6fd" : isRecordatorio ? "#bbf7d0" : isAviso ? "#fde68a" : "#fecaca";
+      const bodyBoxLeftBorder = isProspecto ? "#0284c7" : isRecordatorio ? "#16a34a" : isAviso ? "#d97706" : "#dc2626";
+      const bodyTextColor = isProspecto ? "#0c4a6e" : isRecordatorio ? "#14532d" : isAviso ? "#78350f" : "#7f1d1d";
+      const headerTitle = isProspecto
+        ? "¡Únete a Distribuidora Tridente!"
+        : isRecordatorio
         ? "Recordatorio Preventivo de Pago"
         : isAviso
         ? "Aviso de Vencimiento de Crédito"
         : "Cobranza de Crédito Vencido / En Mora";
+      const subHeaderRole = isProspecto
+        ? "Invitación Comercial · Asistente Camila"
+        : "Departamento de Finanzas y Cobranzas";
+      const infoFooterHtml = isProspecto
+        ? `<strong style="color:#0f172a;">¿Prefieres no recibir más correos de invitación?</strong> <span style="color:#0369a1;text-decoration:underline;">Presiona aquí para dejar de recibir estos correos</span> (enlace único generado automáticamente en envíos reales).`
+        : `<strong style="color:#0f172a;">Información importante:</strong> Si ya realizó su transferencia o pago, por favor remita el comprobante respondiendo a este correo para actualizar su estado de cuenta.`;
 
       const htmlBody = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml">
@@ -137,7 +158,7 @@ export default function ModalPlantillaEmail({
                   </td>
                   <td style="vertical-align:middle;">
                     <div style="font-size:22px;font-weight:800;color:#0f172a;letter-spacing:-0.5px;line-height:1.2;">Distribuidora Tridente</div>
-                    <div style="color:#64748b;font-size:13px;font-weight:600;margin-top:4px;">Departamento de Finanzas y Cobranzas</div>
+                    <div style="color:#64748b;font-size:13px;font-weight:600;margin-top:4px;">${subHeaderRole}</div>
                   </td>
                 </tr>
               </table>
@@ -172,7 +193,7 @@ export default function ModalPlantillaEmail({
               <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
                 <tr>
                   <td style="padding:16px;font-size:13px;color:#475569;line-height:1.5;">
-                    <strong style="color:#0f172a;">Información importante:</strong> Si ya realizó su transferencia o pago, por favor remita el comprobante respondiendo a este correo para actualizar su estado de cuenta.
+                    ${infoFooterHtml}
                   </td>
                 </tr>
               </table>
@@ -281,7 +302,10 @@ export default function ModalPlantillaEmail({
                 <small className="text-muted d-flex align-items-center gap-1 me-1">
                   <Tag size={12} /> Tags:
                 </small>
-                {["nombre", "dias_credito", "fecha_vencimiento", ...(tipo === "VENCIDO" ? ["dias_mora"] : [])].map((tag) => (
+                {(tipo === "PROSPECTO"
+                  ? ["nombre", "correo", "whatsapp"]
+                  : ["nombre", "dias_credito", "fecha_vencimiento", ...(tipo === "VENCIDO" ? ["dias_mora"] : [])]
+                ).map((tag) => (
                   <button
                     key={tag}
                     type="button"

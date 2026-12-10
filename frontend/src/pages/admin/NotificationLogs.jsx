@@ -124,6 +124,7 @@ export default function NotificationLogs() {
       setTimeout(() => {
         loadStats();
         loadLogs(page, filters);
+        window.dispatchEvent(new CustomEvent("delivery-error-refresh"));
       }, 2000);
     } catch (err) {
       const isRateLimit = err.response?.status === 429;
