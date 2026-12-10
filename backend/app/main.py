@@ -82,50 +82,54 @@ async def lifespan(app: FastAPI):
             
             # Limpieza y seguridad crítica protegida: Eliminar usuarios clientes solo si no tienen dependencias
             try:
-                conn.execute(text(f"""
-                    DELETE FROM {schema}.usuarios 
-                    WHERE LOWER(correo) IN (
-                        SELECT LOWER(correo) FROM {schema}.clientes WHERE correo IS NOT NULL
-                    )
-                    AND LOWER(correo) NOT IN ('roderick.espinoza@gmail.com', 'admin@correodistribuidoratridente.cl', 'pedidos.tridente2026@gmail.com');
-                """))
+                with conn.begin_nested():
+                    conn.execute(text(f"""
+                        DELETE FROM {schema}.usuarios 
+                        WHERE LOWER(correo) IN (
+                            SELECT LOWER(correo) FROM {schema}.clientes WHERE correo IS NOT NULL
+                        )
+                        AND LOWER(correo) NOT IN ('roderick.espinoza@gmail.com', 'admin@correodistribuidoratridente.cl', 'pedidos.tridente2026@gmail.com');
+                    """))
             except Exception:
                 pass
 
             try:
-                conn.execute(text(f"""
-                    DELETE FROM {schema}.usuarios 
-                    WHERE LOWER(correo) IN ('andres.cortes.meza.98@gmail.com', 'almabyabbie@gmail.com');
-                """))
+                with conn.begin_nested():
+                    conn.execute(text(f"""
+                        DELETE FROM {schema}.usuarios 
+                        WHERE LOWER(correo) IN ('andres.cortes.meza.98@gmail.com', 'almabyabbie@gmail.com');
+                    """))
             except Exception:
                 pass
 
             try:
-                conn.execute(text(f"""
-                    UPDATE {schema}.usuarios 
-                    SET recibe_pedido = false 
-                    WHERE LOWER(correo) IN ('andres.cortes.meza.98@gmail.com', 'almabyabbie@gmail.com');
-                """))
+                with conn.begin_nested():
+                    conn.execute(text(f"""
+                        UPDATE {schema}.usuarios 
+                        SET recibe_pedido = false 
+                        WHERE LOWER(correo) IN ('andres.cortes.meza.98@gmail.com', 'almabyabbie@gmail.com');
+                    """))
             except Exception:
                 pass
 
             try:
-                conn.execute(text(f"""
-                    DO $$
-                    BEGIN
-                        IF EXISTS (SELECT FROM pg_tables WHERE schemaname = '{raw_schema}' AND tablename = 'ia_chat_mensajes') THEN
-                            DELETE FROM {schema}.ia_chat_mensajes 
-                            WHERE chat_id IN (
-                                SELECT id FROM {schema}.ia_chats 
-                                WHERE usuario_id NOT IN (SELECT id FROM {schema}.usuarios)
-                            );
-                        END IF;
-                        IF EXISTS (SELECT FROM pg_tables WHERE schemaname = '{raw_schema}' AND tablename = 'ia_chats') THEN
-                            DELETE FROM {schema}.ia_chats 
-                            WHERE usuario_id NOT IN (SELECT id FROM {schema}.usuarios);
-                        END IF;
-                    END $$;
-                """))
+                with conn.begin_nested():
+                    conn.execute(text(f"""
+                        DO $$
+                        BEGIN
+                            IF EXISTS (SELECT FROM pg_tables WHERE schemaname = '{raw_schema}' AND tablename = 'ia_chat_mensajes') THEN
+                                DELETE FROM {schema}.ia_chat_mensajes 
+                                WHERE chat_id IN (
+                                    SELECT id FROM {schema}.ia_chats 
+                                    WHERE usuario_id NOT IN (SELECT id FROM {schema}.usuarios)
+                                );
+                            END IF;
+                            IF EXISTS (SELECT FROM pg_tables WHERE schemaname = '{raw_schema}' AND tablename = 'ia_chats') THEN
+                                DELETE FROM {schema}.ia_chats 
+                                WHERE usuario_id NOT IN (SELECT id FROM {schema}.usuarios);
+                            END IF;
+                        END $$;
+                    """))
             except Exception:
                 pass
 
@@ -154,7 +158,12 @@ async def lifespan(app: FastAPI):
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_whatsapp ON {schema}.camila_logs (whatsapp);"))
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_correo ON {schema}.camila_logs (correo);"))
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_camila_logs_estado ON {schema}.camila_logs (estado);"))
+    except Exception as exc:
+        logger.warning("No se pudo auto-aplicar columnas o logs de Camila: %s", exc)
 
+    # 2b. BLOQUE: Tabla independiente de logs ERP Defontana
+    try:
+        with engine.begin() as conn:
             conn.execute(text(f"""
                 CREATE TABLE IF NOT EXISTS {schema}.defontana_logs (
                     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -177,7 +186,7 @@ async def lifespan(app: FastAPI):
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_defontana_logs_tipo_estado ON {schema}.defontana_logs (tipo_operacion, estado);"))
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_defontana_logs_created_at ON {schema}.defontana_logs (created_at DESC);"))
     except Exception as exc:
-        logger.warning("No se pudo auto-aplicar columnas o logs de Camila/Defontana: %s", exc)
+        logger.warning("No se pudo auto-crear tabla defontana_logs: %s", exc)
 
     # 3. BLOQUE: Imágenes en alta definición para la categoría DESECHABLES
     try:
