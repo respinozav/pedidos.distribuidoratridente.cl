@@ -700,24 +700,6 @@ def update_customer_password(
     notify_customer_password_changed(current_customer, database=database)
 
 
-def _sync_customer_address_to_defontana(customer: Cliente, address: Direccion) -> None:
-    """Sincroniza proactivamente una dirección de cliente con Defontana ERP si está configurado."""
-    try:
-        defontana = DefontanaService()
-        if defontana.is_configured() and customer.rut:
-            client_data = defontana.resolve_client(customer.rut)
-            if client_data:
-                defontana.update_client(customer, address, client_data=client_data)
-            else:
-                defontana.create_client(customer, address)
-    except Exception as exc:
-        logger.warning(
-            "No se pudo sincronizar proactivamente dirección de cliente %s en Defontana: %s",
-            getattr(customer, "rut", None),
-            exc,
-        )
-
-
 @router.post("/cliente/perfil/direcciones", response_model=AddressOutput, status_code=status.HTTP_201_CREATED, tags=["Perfil cliente"])
 def add_customer_profile_address(
     payload: AddressInput,
@@ -732,8 +714,17 @@ def add_customer_profile_address(
         values.update(principal=True, activo=True)
     entity = Repository(Direccion, database).add(Direccion(cliente_id=current_customer.id, **values))
     database.commit()
-    if entity.activo:
-        _sync_customer_address_to_defontana(current_customer, entity)
+    # Sincronización proactiva de dirección con Defontana si está configurado
+    try:
+        defontana = DefontanaService()
+        if defontana.is_configured() and current_customer.rut:
+            client_data = defontana.resolve_client(current_customer.rut)
+            if client_data:
+                defontana.update_client(current_customer, entity, client_data=client_data)
+            else:
+                defontana.create_client(current_customer, entity)
+    except Exception as exc:
+        logger.warning("No se pudo sincronizar proactivamente dirección de cliente %s en Defontana: %s", current_customer.rut, exc)
     return entity
 
 
@@ -759,8 +750,6 @@ def update_customer_profile_address(
         values = payload.model_dump()
     Repository(Direccion, database).update(address, values)
     database.commit()
-    if address.principal and address.activo:
-        _sync_customer_address_to_defontana(current_customer, address)
     return address
 
 
@@ -1400,8 +1389,17 @@ def add_address(customer_id: UUID, payload: AddressInput, database: DatabaseSess
         values["activo"] = True
     entity = Repository(Direccion, database).add(Direccion(cliente_id=customer_id, **values))
     database.commit()
-    if entity.activo:
-        _sync_customer_address_to_defontana(customer, entity)
+    # Sincronización proactiva de dirección con Defontana si está configurado
+    try:
+        defontana = DefontanaService()
+        if defontana.is_configured() and customer.rut:
+            client_data = defontana.resolve_client(customer.rut)
+            if client_data:
+                defontana.update_client(customer, entity, client_data=client_data)
+            else:
+                defontana.create_client(customer, entity)
+    except Exception as exc:
+        logger.warning("No se pudo sincronizar proactivamente dirección agregada para cliente %s en Defontana: %s", customer.rut, exc)
     return entity
 
 
@@ -1428,10 +1426,6 @@ def update_address(
         payload_values = payload.model_dump()
     Repository(Direccion, database).update(address, payload_values)
     database.commit()
-    if address.principal and address.activo:
-        customer = database.get(Cliente, customer_id)
-        if customer and not customer.eliminado_at:
-            _sync_customer_address_to_defontana(customer, address)
     return address
 
 

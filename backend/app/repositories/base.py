@@ -34,6 +34,9 @@ class Repository(Generic[ModelType]):
             setattr(entity, field, value)
         self.database.flush()
         self.database.refresh(entity)
+        from app.services.defontana_address_sync import schedule_address_sync_on_commit
+
+        schedule_address_sync_on_commit(self.database, entity)
         return entity
 
     def soft_delete(self, entity: ModelType) -> None:

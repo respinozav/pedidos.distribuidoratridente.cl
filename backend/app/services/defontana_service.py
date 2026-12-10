@@ -178,7 +178,23 @@ class DefontanaService:
         if not rut:
             return None
 
-        rut_no_dots, rut_with_dots = self._format_rut_variants(rut)
+        # Limpiar y preparar formatos
+        clean = rut.strip().upper().replace(" ", "")
+        rut_no_dots = clean.replace(".", "")
+        
+        # Calcular formato con puntos
+        parts = rut_no_dots.split("-")
+        if len(parts) == 2:
+            body, dv = parts
+            formatted_body = ""
+            for i, ch in enumerate(reversed(body)):
+                if i > 0 and i % 3 == 0:
+                    formatted_body = "." + formatted_body
+                formatted_body = ch + formatted_body
+            rut_with_dots = f"{formatted_body}-{dv}"
+        else:
+            rut_with_dots = clean
+
         candidates = [rut_no_dots, rut_with_dots] if rut_no_dots != rut_with_dots else [rut_no_dots]
 
         for code in candidates:
@@ -218,7 +234,20 @@ class DefontanaService:
             logger.warning("No se puede registrar cliente en Defontana sin RUT.")
             return None
 
-        _, rut_formatted = self._format_rut_variants(rut)
+        # Limpiar y formatear RUT
+        clean = str(rut).strip().upper().replace(" ", "")
+        rut_no_dots = clean.replace(".", "")
+        parts = rut_no_dots.split("-")
+        if len(parts) == 2:
+            body, dv = parts
+            formatted_body = ""
+            for i, ch in enumerate(reversed(body)):
+                if i > 0 and i % 3 == 0:
+                    formatted_body = "." + formatted_body
+                formatted_body = ch + formatted_body
+            rut_formatted = f"{formatted_body}-{dv}"
+        else:
+            rut_formatted = clean
 
         name = (
             getattr(cliente, "nombre", None)
@@ -285,24 +314,6 @@ class DefontanaService:
             logger.exception("Error al crear cliente con RUT %s en Defontana: %s", rut_formatted, e)
             return None
 
-    @staticmethod
-    def _format_rut_variants(rut: str) -> tuple[str, str]:
-        """Retorna (rut_sin_puntos, rut_con_puntos) normalizados en mayúsculas."""
-        clean = str(rut).strip().upper().replace(" ", "")
-        rut_no_dots = clean.replace(".", "")
-        parts = rut_no_dots.split("-")
-        if len(parts) == 2 and parts[0]:
-            body, dv = parts
-            formatted_body = ""
-            for i, ch in enumerate(reversed(body)):
-                if i > 0 and i % 3 == 0:
-                    formatted_body = "." + formatted_body
-                formatted_body = ch + formatted_body
-            rut_with_dots = f"{formatted_body}-{dv}"
-        else:
-            rut_with_dots = clean
-        return rut_no_dots, rut_with_dots
-
     def update_client(self, cliente: Any, direccion: Any = None, client_data: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """
         Actualiza los datos (especialmente la dirección de despacho y contacto) de un cliente en Defontana
@@ -318,21 +329,25 @@ class DefontanaService:
             logger.warning("No se puede actualizar cliente en Defontana sin RUT.")
             return None
 
-        rut_no_dots, rut_formatted = self._format_rut_variants(rut)
-        primary_legal_code = (
-            (client_data.get("legalCode") if client_data else None)
-            or (client_data.get("legalcode") if client_data else None)
-            or rut_formatted
-        )
-        legal_code_candidates = [str(primary_legal_code).strip()]
-        for alt_code in (rut_formatted, rut_no_dots):
-            if alt_code and alt_code not in legal_code_candidates:
-                legal_code_candidates.append(alt_code)
+        # Limpiar y formatear RUT
+        clean = str(rut).strip().upper().replace(" ", "")
+        rut_no_dots = clean.replace(".", "")
+        parts = rut_no_dots.split("-")
+        if len(parts) == 2:
+            body, dv = parts
+            formatted_body = ""
+            for i, ch in enumerate(reversed(body)):
+                if i > 0 and i % 3 == 0:
+                    formatted_body = "." + formatted_body
+                formatted_body = ch + formatted_body
+            rut_formatted = f"{formatted_body}-{dv}"
+        else:
+            rut_formatted = clean
 
         file_id = (
             (client_data.get("fileID") if client_data else None)
             or (client_data.get("fileid") if client_data else None)
-            or primary_legal_code
+            or rut_formatted
         )
         name = (
             getattr(cliente, "nombre", None)
@@ -368,14 +383,10 @@ class DefontanaService:
 
         business = (client_data.get("business") if client_data else None) or "Particular"
         giro = (client_data.get("giro") if client_data else None) or "Particular"
-        rubro_id = (
-            (client_data.get("rubroId") if client_data else None)
-            or (client_data.get("rubroID") if client_data else None)
-            or "1"
-        )
+        rubro_id = (client_data.get("rubroId") if client_data else None) or "1"
 
-        base_payload: dict[str, Any] = {
-            "legalCode": legal_code_candidates[0],
+        payload = {
+            "legalCode": rut_formatted,
             "fileid": str(file_id),
             "name": str(name)[:100],
             "address": str(address)[:100],
@@ -389,81 +400,34 @@ class DefontanaService:
             "customFields": [],
         }
 
-        if client_data:
-            data_billing: dict[str, Any] = {}
-            seller_id = client_data.get("sellerID") or client_data.get("sellerId")
-            shop_id = client_data.get("localID") or client_data.get("shopId")
-            price_list_raw = client_data.get("priceList") or client_data.get("priceListId")
-            payment_id = client_data.get("paymentID") or client_data.get("paymentConditionId")
-            if seller_id:
-                data_billing["sellerId"] = str(seller_id)
-            if shop_id:
-                data_billing["shopId"] = str(shop_id)
-            if price_list_raw not in (None, ""):
-                try:
-                    data_billing["priceListId"] = float(price_list_raw)
-                except (TypeError, ValueError):
-                    pass
-            if payment_id:
-                data_billing["paymentConditionId"] = str(payment_id)
-            if data_billing:
-                base_payload["dataBilling"] = data_billing
-
         url = f"{self.base_url}/api/Sale/UpdateClient"
-        last_err = ""
-        for legal_code_candidate in legal_code_candidates:
-            payload = dict(base_payload)
-            payload["legalCode"] = legal_code_candidate
-            try:
-                headers = self._get_headers()
-                with httpx.Client(timeout=20.0) as client_http:
+        try:
+            headers = self._get_headers()
+            with httpx.Client(timeout=20.0) as client_http:
+                resp = client_http.post(url, json=payload, headers=headers)
+                if resp.status_code == 401:
+                    headers["Authorization"] = f"Bearer {self.get_token(force_refresh=True)}"
                     resp = client_http.post(url, json=payload, headers=headers)
-                    if resp.status_code == 401:
-                        headers["Authorization"] = f"Bearer {self.get_token(force_refresh=True)}"
-                        resp = client_http.post(url, json=payload, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
 
-                    data = None
-                    try:
-                        parsed = resp.json()
-                        if isinstance(parsed, dict):
-                            data = parsed
-                    except Exception:
-                        data = None
-
-                    status_ok = getattr(resp, "is_success", 200 <= getattr(resp, "status_code", 200) < 300)
-                    if status_ok and isinstance(data, dict):
-                        success = bool(data.get("success", False) or data.get("isSuccess", False))
-                        msg = data.get("message") or data.get("exceptionMessage")
-                        if success:
-                            logger.info(
-                                "Cliente %s (%s) actualizado exitosamente en Defontana con dirección '%s, %s'",
-                                legal_code_candidate,
-                                name,
-                                address,
-                                district,
-                            )
-                            return data
-                        last_err = str(msg or data)
-                        logger.warning(
-                            "Defontana respondió no exitoso al actualizar cliente %s (legalCode=%s): %s",
-                            rut_formatted,
-                            legal_code_candidate,
-                            last_err,
-                        )
-                    else:
-                        resp.raise_for_status()
-            except Exception as e:
-                last_err = _extract_defontana_error(e)
-                logger.warning(
-                    "Error al actualizar cliente con RUT %s (legalCode=%s) en Defontana: %s",
+            success = data.get("success", False)
+            msg = data.get("message") or data.get("exceptionMessage")
+            if success:
+                logger.info(
+                    "Cliente %s (%s) actualizado exitosamente en Defontana con dirección '%s, %s'",
                     rut_formatted,
-                    legal_code_candidate,
-                    last_err,
+                    name,
+                    address,
+                    district,
                 )
-
-        if last_err:
-            self._last_update_client_error = last_err
-        return None
+                return data
+            else:
+                logger.warning("Defontana respondió no exitoso al actualizar cliente %s: %s", rut_formatted, msg)
+                return None
+        except Exception as e:
+            logger.warning("Error al actualizar cliente con RUT %s en Defontana: %s", rut_formatted, e)
+            return None
 
     def resolve_product(self, code: str) -> dict[str, Any] | None:
         """Busca un producto por su código en Defontana."""
@@ -874,6 +838,9 @@ class DefontanaService:
         "customFields",
     }
 
+    # Delegación aislada para preservar legalCode/dataBilling y reintento de RUT en UpdateClient
+    from app.services.defontana_address_sync import update_client_resilient as update_client
+
     def get_order(self, number: int | str) -> dict[str, Any]:
         """Consulta la información y líneas de un pedido en Defontana vía GET /api/Order/Get?number={number}."""
         url = f"{self.base_url}/api/Order/Get"
@@ -1070,83 +1037,23 @@ class DefontanaService:
         dispatch_city = city_val or dist_val or "Santiago"
         dispatch_full = f"{dispatch_address}, {dispatch_district}" if addr_val else "Sin dirección registrada"
 
-        client_data = None
-        if order.cliente and order.cliente.rut:
-            client_data = self.resolve_client(order.cliente.rut)
-            existed_before = client_data is not None
-            if not client_data:
-                logger.info(
-                    "Cliente RUT %s no encontrado en Defontana. Registrando cliente automáticamente...",
-                    order.cliente.rut,
-                )
-                created_data = self.create_client(order.cliente, order.direccion)
-                if created_data:
-                    resolved = self.resolve_client(order.cliente.rut)
-                    client_data = resolved or created_data
+        from app.services.defontana_address_sync import sync_order_client_address_before_save
 
-            if client_data and order.direccion:
-                def _norm_txt(val: Any) -> str:
-                    return " ".join(str(val or "").strip().split()).lower()
-
-                def_address = (client_data.get("address") or "").strip()
-                def_district = (client_data.get("district") or "").strip()
-                def_city = (client_data.get("city") or "").strip()
-
-                address_differs = bool(
-                    addr_val
-                    and (
-                        _norm_txt(def_address) != _norm_txt(addr_val)
-                        or (dist_val and _norm_txt(def_district) != _norm_txt(dist_val))
-                        or (city_val and _norm_txt(def_city) != _norm_txt(city_val))
-                    )
-                )
-
-                should_sync_addr = (
-                    (existed_before and (address_differs or not def_address or def_address == "Sin Dirección"))
-                    or (not existed_before and bool(def_address) and address_differs)
-                )
-
-                if should_sync_addr:
-                    logger.info(
-                        "Dirección de despacho del pedido ('%s, %s') no coincide o no existe en Defontana ('%s, %s') para cliente %s. Actualizando cliente en Defontana...",
-                        addr_val,
-                        dist_val,
-                        def_address,
-                        def_district,
-                        order.cliente.rut,
-                    )
-                    self._last_update_client_error = None
-                    update_res = None
-                    try:
-                        update_res = self.update_client(order.cliente, order.direccion, client_data=client_data)
-                    except Exception as exc:
-                        self._last_update_client_error = _extract_defontana_error(exc)
-                        logger.warning("No se pudo actualizar la dirección del cliente %s en Defontana: %s", order.cliente.rut, exc)
-
-                    if update_res:
-                        client_data["address"] = dispatch_address
-                        client_data["district"] = dispatch_district
-                        client_data["city"] = dispatch_city
-                    elif address_differs:
-                        detail_err = getattr(self, "_last_update_client_error", None)
-                        err_msg = (
-                            f"No se pudo actualizar la dirección de despacho ('{dispatch_full}') en Defontana "
-                            f"(ERP mantiene '{def_address}, {def_district}')"
-                        )
-                        if detail_err:
-                            err_msg = f"{err_msg}: {detail_err}"
-                        order.defontana_sincronizado = False
-                        order.defontana_error = err_msg
-                        if auto_commit:
-                            session.commit()
-                        logger.error("Pedido %s abortado en Defontana para evitar despacho a dirección errónea: %s", order_id, err_msg)
-                        return None, err_msg
-                else:
-                    logger.info(
-                        "Cliente RUT %s ya cuenta con la dirección de despacho '%s' en Defontana.",
-                        order.cliente.rut,
-                        dispatch_full,
-                    )
+        client_data, client_addr_err = sync_order_client_address_before_save(
+            self,
+            order,
+            session,
+            addr_val=addr_val,
+            dist_val=dist_val,
+            city_val=city_val,
+            dispatch_address=dispatch_address,
+            dispatch_district=dispatch_district,
+            dispatch_city=dispatch_city,
+            dispatch_full=dispatch_full,
+            auto_commit=auto_commit,
+        )
+        if client_addr_err is not None:
+            return None, client_addr_err
 
         client_file_id = (
             (client_data.get("fileID") if client_data else None)

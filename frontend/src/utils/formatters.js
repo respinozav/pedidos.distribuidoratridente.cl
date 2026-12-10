@@ -95,3 +95,87 @@ export function extractApiErrorDetail(requestError, fallback = "Ocurrió un erro
   }
   return fallback;
 }
+
+export function attachCustomerRutValidator({ open, onNormalized } = {}) {
+  if (!open) return undefined;
+  const rutInput = document.getElementById("customer-rut-new");
+  const formEl = rutInput?.closest("form");
+  if (!rutInput || !formEl) return undefined;
+
+  const fieldWrapper = rutInput.closest("div");
+  if (!rutInput.getAttribute("placeholder")) {
+    rutInput.setAttribute("placeholder", "Ej: 76599560-4");
+  }
+  rutInput.setAttribute("maxlength", "20");
+
+  let feedbackEl = fieldWrapper?.querySelector("[data-rut-feedback]");
+  if (!feedbackEl && fieldWrapper) {
+    feedbackEl = document.createElement("small");
+    feedbackEl.dataset.rutFeedback = "true";
+    feedbackEl.className = "form-text d-block mt-1";
+    feedbackEl.textContent = "Formato estándar: sin puntos, con guion y K mayúscula.";
+    rutInput.after(feedbackEl);
+  }
+
+  const showError = (msg) => {
+    rutInput.classList.add("is-invalid");
+    if (feedbackEl) {
+      feedbackEl.className = "text-danger d-block mt-1";
+      feedbackEl.textContent = msg;
+    }
+  };
+
+  const clearError = () => {
+    rutInput.classList.remove("is-invalid");
+    if (feedbackEl) {
+      feedbackEl.className = "form-text d-block mt-1";
+      feedbackEl.textContent = "Formato estándar: sin puntos, con guion y K mayúscula.";
+    }
+  };
+
+  const onInput = () => {
+    if (rutInput.classList.contains("is-invalid")) {
+      clearError();
+    }
+  };
+
+  const onBlur = () => {
+    const check = normalizeAndValidateRut(rutInput.value);
+    if (!check.valid) {
+      showError(check.error);
+      return;
+    }
+    clearError();
+    if (check.formatted !== null && check.formatted !== rutInput.value && typeof onNormalized === "function") {
+      onNormalized(check.formatted);
+    }
+  };
+
+  const onSubmitCapture = (event) => {
+    const check = normalizeAndValidateRut(rutInput.value);
+    if (!check.valid) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (typeof event.stopImmediatePropagation === "function") {
+        event.stopImmediatePropagation();
+      }
+      showError(check.error);
+      rutInput.focus();
+      return;
+    }
+    clearError();
+    if (check.formatted !== null && check.formatted !== rutInput.value && typeof onNormalized === "function") {
+      onNormalized(check.formatted);
+    }
+  };
+
+  rutInput.addEventListener("input", onInput);
+  rutInput.addEventListener("blur", onBlur);
+  formEl.addEventListener("submit", onSubmitCapture, true);
+
+  return () => {
+    rutInput.removeEventListener("input", onInput);
+    rutInput.removeEventListener("blur", onBlur);
+    formEl.removeEventListener("submit", onSubmitCapture, true);
+  };
+}
