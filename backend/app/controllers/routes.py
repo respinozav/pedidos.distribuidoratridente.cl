@@ -177,7 +177,7 @@ from app.services.notifications import (
     send_publicidad_campaign,
 )
 
-from app.services.defontana_service import DefontanaService, record_defontana_log
+from app.services.defontana_service import DefontanaService
 from app.services.ordering import OrderService
 from app.services.pricing import customer_product_box_price, customer_product_price
 from app.services.catalog import build_full_catalog_pdf, build_public_catalog_pdf, invalidate_catalog_cache
@@ -198,6 +198,7 @@ from app.services.cart_service import CartService
 from app.services.asistente_pedido_service import AsistentePedidoService
 from app.services.ticket_notifications import dispatch_ticket_notification
 from app.services.ticket_pdf import generar_reporte_tickets_pdf
+from app.services.defontana_service import record_defontana_log
 
 
 router = APIRouter(prefix="/api")
@@ -679,16 +680,6 @@ def customer_profile(database: DatabaseSession, current_customer: CustomerUser) 
     )
 
 
-def _get_customer_principal_address(database: DatabaseSession, customer_id: UUID) -> Direccion | None:
-    addr = database.scalar(
-        select(Direccion)
-        .where(Direccion.cliente_id == customer_id, Direccion.activo.is_(True))
-        .order_by(Direccion.principal.desc())
-        .limit(1)
-    )
-    return addr if isinstance(addr, Direccion) else None
-
-
 @router.put("/cliente/perfil", response_model=CustomerOutput, tags=["Perfil cliente"])
 def update_customer_profile(
     payload: CustomerProfileUpdate,
@@ -698,12 +689,6 @@ def update_customer_profile(
     current_customer.nombre = payload.nombre
     current_customer.celular = payload.celular
     database.commit()
-    DefontanaService().sync_client(
-        current_customer,
-        _get_customer_principal_address(database, current_customer.id),
-        action="ACTUALIZAR_CLIENTE",
-        session_hint=database,
-    )
     return customer_profile(database, current_customer)
 
 
@@ -1407,7 +1392,6 @@ def create_customer(payload: CustomerCreate, database: DatabaseSession, _: Admin
     values = payload.model_dump(exclude={"password"})
     entity = Repository(Cliente, database).add(Cliente(**values, password_hash=hash_password(payload.password)))
     database.commit()
-    DefontanaService().sync_client(entity, action="CREAR_CLIENTE", session_hint=database)
     return entity
 
 
@@ -1421,12 +1405,6 @@ def update_customer(customer_id: UUID, payload: CustomerUpdate, database: Databa
         values["password_hash"] = hash_password(payload.password)
     Repository(Cliente, database).update(entity, values)
     database.commit()
-    DefontanaService().sync_client(
-        entity,
-        _get_customer_principal_address(database, entity.id),
-        action="ACTUALIZAR_CLIENTE",
-        session_hint=database,
-    )
     return entity
 
 
@@ -1445,12 +1423,16 @@ def add_address(customer_id: UUID, payload: AddressInput, database: DatabaseSess
     entity = Repository(Direccion, database).add(Direccion(cliente_id=customer_id, **values))
     database.commit()
     # Sincronización proactiva de dirección con Defontana si está configurado
-    DefontanaService().sync_client(
-        customer,
-        entity,
-        action="SINCRONIZAR_DIRECCION",
-        session_hint=database,
-    )
+    try:
+        defontana = DefontanaService()
+        if defontana.is_configured() and customer.rut:
+            client_data = defontana.resolve_client(customer.rut)
+            if client_data:
+                defontana.update_client(customer, entity, client_data=client_data)
+            else:
+                defontana.create_client(customer, entity)
+    except Exception as exc:
+        logger.warning("No se pudo sincronizar proactivamente dirección agregada para cliente %s en Defontana: %s", customer.rut, exc)
     return entity
 
 

@@ -4,12 +4,13 @@ import time
 import traceback
 from datetime import datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import event, inspect as sa_inspect, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings
@@ -40,6 +41,8 @@ def record_defontana_log(
         with SessionLocal() as log_db:
             if not hasattr(log_db, "add"):
                 return
+            if hasattr(log_db, "info"):
+                log_db.info["_skip_defontana_hooks"] = True
             entry = DefontanaLog(
                 pedido_id=pedido_id,
                 tipo_operacion=str(tipo_operacion)[:30],
@@ -1947,3 +1950,82 @@ def dispatch_defontana_order_sync_in_background(order_id: UUID) -> None:
 
     thread = threading.Thread(target=_runner, daemon=True)
     thread.start()
+
+
+@event.listens_for(Session, "after_flush")
+def _defontana_track_cliente_changes(session: Session, flush_context: Any) -> None:
+    """Registra altas y cambios de datos de contacto/RUT de Cliente para sincronizar tras commit."""
+    if session.info.get("_skip_defontana_hooks"):
+        return
+    pending = session.info.setdefault("_defontana_pending_clients", [])
+    seen_ids = {item[0].id for item in pending}
+
+    for obj in session.new:
+        if obj.__class__.__name__ == "Cliente":
+            snap = SimpleNamespace(
+                id=getattr(obj, "id", None),
+                rut=getattr(obj, "rut", None),
+                nombre=getattr(obj, "nombre", None),
+                correo=getattr(obj, "correo", None),
+                celular=getattr(obj, "celular", None),
+            )
+            if snap.id not in seen_ids:
+                pending.append((snap, "CREAR_CLIENTE"))
+                seen_ids.add(snap.id)
+
+    for obj in session.dirty:
+        if obj.__class__.__name__ == "Cliente" and getattr(obj, "eliminado_at", None) is None:
+            insp = sa_inspect(obj)
+            relevant_changed = any(
+                insp.attrs[attr].history.has_changes()
+                for attr in ("rut", "nombre", "correo", "celular")
+                if attr in insp.attrs
+            )
+            if relevant_changed:
+                snap = SimpleNamespace(
+                    id=getattr(obj, "id", None),
+                    rut=getattr(obj, "rut", None),
+                    nombre=getattr(obj, "nombre", None),
+                    correo=getattr(obj, "correo", None),
+                    celular=getattr(obj, "celular", None),
+                )
+                if snap.id not in seen_ids:
+                    pending.append((snap, "ACTUALIZAR_CLIENTE"))
+                    seen_ids.add(snap.id)
+
+
+@event.listens_for(Session, "after_rollback")
+def _defontana_clear_pending_clientes(session: Session) -> None:
+    """Descarta clientes pendientes si la transacción fue revertida."""
+    session.info.pop("_defontana_pending_clients", None)
+
+
+@event.listens_for(Session, "after_commit")
+def _defontana_sync_committed_clientes(session: Session) -> None:
+    """Sincroniza con Defontana y registra en defontana_logs los clientes confirmados en BD."""
+    pending = session.info.pop("_defontana_pending_clients", None)
+    if not pending or session.info.get("_skip_defontana_hooks"):
+        return
+
+    service = DefontanaService()
+    for cliente_snap, action in pending:
+        principal_addr = None
+        if getattr(cliente_snap, "id", None) is not None and action == "ACTUALIZAR_CLIENTE":
+            try:
+                from app.core.database import SessionLocal
+                from app.models.entities import Direccion
+
+                with SessionLocal() as addr_db:
+                    addr_db.info["_skip_defontana_hooks"] = True
+                    principal_addr = addr_db.scalar(
+                        select(Direccion)
+                        .where(Direccion.cliente_id == cliente_snap.id, Direccion.activo.is_(True))
+                        .order_by(Direccion.principal.desc())
+                        .limit(1)
+                    )
+            except Exception:
+                principal_addr = None
+        try:
+            service.sync_client(cliente_snap, principal_addr, action=action)
+        except Exception as exc:
+            logger.warning("Error en hook post-commit Defontana para cliente %s: %s", getattr(cliente_snap, "rut", None), exc)
