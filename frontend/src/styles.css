@@ -1332,7 +1332,7 @@ table.table tbody tr:hover {
 }
 
 /* Badges de estado con dot indicador luminoso */
-.status-active, .status-inactive { 
+.status-active, .status-inactive, .status-skipped { 
   border-radius: 99px !important; 
   font-size: .72rem !important; 
   font-weight: 750 !important; 
@@ -1372,6 +1372,20 @@ table.table tbody tr:hover {
   height: 6px !important;
   border-radius: 50% !important;
   background: #f43f5e !important;
+}
+
+.status-skipped {
+  background: #f1f5f9 !important;
+  color: #475569 !important;
+  border: 1px solid #cbd5e1 !important;
+}
+.status-skipped::before {
+  content: "" !important;
+  display: inline-block !important;
+  width: 6px !important;
+  height: 6px !important;
+  border-radius: 50% !important;
+  background: #64748b !important;
 }
 
 /* Botones de acción en tablas con realce cromático ERP */
@@ -3440,11 +3454,71 @@ table.table tbody tr:hover {
    CAMPANA DE ALERTA DE STOCK (STOCK ALERT BELL & MODAL)
    ========================================================= */
 
+.topbar-alerts-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  order: 999;
+}
+
+.delivery-error-container {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.delivery-error-alert-btn {
+  align-items: center;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: #475569;
+  cursor: pointer;
+  display: inline-flex;
+  height: 38px;
+  justify-content: center;
+  position: relative;
+  transition: all var(--duration) var(--ease-spring);
+  width: 38px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.delivery-error-alert-btn:hover {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  color: var(--navy);
+  transform: translateY(-1px);
+}
+
+.delivery-error-alert-btn.is-active,
+.delivery-error-alert-btn:focus-visible {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgba(20, 108, 206, 0.15);
+  outline: none;
+}
+
+.delivery-error-alert-btn.has-errors {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #dc2626;
+  box-shadow: 0 1px 2px rgba(220, 38, 38, 0.14);
+}
+
+.delivery-error-alert-btn.has-errors:hover {
+  background: #fee2e2;
+  border-color: #ef4444;
+  color: #b91c1c;
+  box-shadow: 0 3px 8px rgba(220, 38, 38, 0.22);
+}
+
+.delivery-error-trace-row:hover {
+  background: transparent !important;
+}
+
 .stock-alert-container {
   position: relative;
   display: inline-flex;
   align-items: center;
-  order: 999;
 }
 
 .stock-alert-bell-btn {

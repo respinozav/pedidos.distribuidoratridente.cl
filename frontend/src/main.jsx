@@ -1,6 +1,6 @@
 import React, { Component, StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Activity, AlertCircle, Bell, Bot, Boxes, Briefcase, Calculator, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, DollarSign, Eye, FileText, FolderTree, HelpCircle, KeyRound, LayoutDashboard, LogOut, Mail, MapPin, Megaphone, Menu, Mic, MicOff, Minus, Package, Pencil, Plus, RotateCcw, Save, Search, Send, Settings, ShoppingBag, SlidersHorizontal, Sparkles, Ticket, Trash2, TrendingUp, User, Users, Video, X } from "lucide-react";
+import { Activity, AlertCircle, Bell, Bot, Boxes, Briefcase, Calculator, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, Database, DollarSign, Eye, FileText, FolderTree, HelpCircle, KeyRound, LayoutDashboard, LogOut, Mail, MapPin, Megaphone, Menu, Mic, MicOff, Minus, Package, Pencil, Plus, RotateCcw, Save, Search, Send, Settings, ShoppingBag, SlidersHorizontal, Sparkles, Ticket, Trash2, TrendingUp, User, Users, Video, X } from "lucide-react";
 import "bootstrap/dist/css/bootstrap.min.css";
 import "./styles.css";
 import Swal from "sweetalert2";
@@ -10,6 +10,7 @@ import CommercialSettings from "./pages/admin/CommercialSettings";
 import NotificationLogs from "./pages/admin/NotificationLogs";
 import SessionLogs from "./pages/admin/SessionLogs";
 import CamilaLogs from "./pages/admin/CamilaLogs";
+import DefontanaLogs from "./pages/admin/DefontanaLogs";
 import PublicidadManager from "./pages/admin/PublicidadManager";
 import CotizadorManager from "./pages/admin/CotizadorManager";
 import TicketeraManager from "./pages/admin/TicketeraManager";
@@ -28,6 +29,7 @@ import { useSessionInactivity } from "./hooks/useSessionInactivity";
 import LoadingScreen from "./components/LoadingScreen";
 import ViewLoading from "./components/ViewLoading";
 import { loadingService } from "./services/loadingService";
+import { attachCustomerRutValidator } from "./utils/formatters";
 
 
 const money = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
@@ -1331,6 +1333,7 @@ function CustomerManager() {
   const [addressNotice, setAddressNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [defontanaConditions, setDefontanaConditions] = useState([]);
 
   async function loadCustomers() {
     try {
@@ -1345,7 +1348,21 @@ function CustomerManager() {
     }
   }
 
-  useEffect(() => { loadCustomers(); }, []);
+  async function loadDefontanaConditions() {
+    try {
+      const { data } = await api.get("/admin/defontana/payment-conditions");
+      if (data?.configured && Array.isArray(data.items)) {
+        setDefontanaConditions(data.items);
+      }
+    } catch {
+      // Ignorar si no hay condiciones disponibles
+    }
+  }
+
+  useEffect(() => {
+    loadCustomers();
+    loadDefontanaConditions();
+  }, []);
 
   useEffect(() => {
     if (!customerFormOpen) return undefined;
@@ -1374,11 +1391,19 @@ function CustomerManager() {
     };
   }, [customerFormOpen, selectedCustomer]);
 
+  useEffect(() => attachCustomerRutValidator({
+    open: customerFormOpen,
+    onNormalized: (formatted) => setField("rut", formatted),
+  }), [customerFormOpen]);
+
   function setField(field, value) {
     setForm((current) => ({ ...current, [field]: value }));
   }
 
   function openCustomer(customer = null) {
+    if (!defontanaConditions.length) {
+      loadDefontanaConditions();
+    }
     setSelectedCustomer(customer);
     setForm(customer ? { rut: customer.rut ?? "", nombre: customer.nombre ?? "", alias: customer.alias ?? "", celular: customer.celular ?? "", correo: customer.correo ?? "", password: "", porcentaje: String(customer.porcentaje), dias_credito: String(customer.dias_credito ?? 0), activo: customer.activo } : blankCustomer);
     setError("");
@@ -1399,9 +1424,38 @@ function CustomerManager() {
     const payload = { ...form, rut: form.rut.trim() || null, nombre: form.nombre.trim() || null, alias: form.alias.trim() || null, celular: form.celular.trim() || null, correo: form.correo.trim(), porcentaje: Number(form.porcentaje), dias_credito: Number(form.dias_credito || 0) };
     if (selectedCustomer && !payload.password) delete payload.password;
     try {
-      if (selectedCustomer) await api.put(`/clientes/${selectedCustomer.id}`, payload);
-      else await api.post("/clientes", payload);
-      Swal.fire({ icon: "success", title: selectedCustomer ? "Cliente actualizado correctamente." : "Cliente agregado correctamente.", toast: true, position: "top-end", showConfirmButton: false, timer: 2500, timerProgressBar: true });
+      const res = selectedCustomer
+        ? await api.put(`/clientes/${selectedCustomer.id}`, payload)
+        : await api.post("/clientes", payload);
+      const saved = res?.data;
+      const syncStatus = saved?.defontana_credito_sync;
+      const syncMsg = saved?.defontana_credito_mensaje;
+      const baseTitle = selectedCustomer ? "Cliente actualizado correctamente." : "Cliente agregado correctamente.";
+      if (syncStatus === true) {
+        Swal.fire({
+          icon: "success",
+          title: baseTitle,
+          text: syncMsg || "Días de crédito sincronizados con Defontana.",
+          toast: true,
+          position: "top-end",
+          showConfirmButton: false,
+          timer: 4500,
+          timerProgressBar: true,
+        });
+      } else if (syncStatus === false) {
+        Swal.fire({
+          icon: "warning",
+          title: selectedCustomer ? "Cliente actualizado con aviso" : "Cliente agregado con aviso",
+          text: syncMsg || "No fue posible sincronizar los días de crédito con Defontana.",
+          toast: true,
+          position: "top-end",
+          showConfirmButton: false,
+          timer: 6000,
+          timerProgressBar: true,
+        });
+      } else {
+        Swal.fire({ icon: "success", title: baseTitle, toast: true, position: "top-end", showConfirmButton: false, timer: 2500, timerProgressBar: true });
+      }
       setCustomerFormOpen(false);
       setSelectedCustomer(null);
       setForm(blankCustomer);
@@ -1456,6 +1510,39 @@ function CustomerManager() {
     }
   }
 
+  const creditDayOptions = useMemo(() => {
+    const fallback = [
+      { value: 0, label: "0 días (Contado)" },
+      { value: 2, label: "2 días (crédito 2)" },
+      { value: 7, label: "7 días (crédito7)" },
+      { value: 10, label: "10 días (Credito10)" },
+      { value: 14, label: "14 días (Credito14)" },
+      { value: 15, label: "15 días (Credito15)" },
+      { value: 17, label: "17 días (Crédito17)" },
+    ];
+    if (!defontanaConditions.length) return fallback;
+    const byDays = new Map();
+    for (const cond of defontanaConditions) {
+      const isCash =
+        String(cond.type || "").toLowerCase() === "cash" ||
+        Number(cond.daysBetweenPayments || 0) === 0 ||
+        String(cond.code || "").toLowerCase().includes("contado");
+      const match = String(cond.name || cond.code || "").match(/\d+/);
+      const days = isCash
+        ? 0
+        : match
+        ? Number(match[0])
+        : Number(cond.daysBetweenPayments || 0);
+      if (!byDays.has(days)) {
+        byDays.set(days, {
+          value: days,
+          label: days === 0 ? "0 días (Contado)" : `${days} días (${cond.name || cond.code})`,
+        });
+      }
+    }
+    return Array.from(byDays.values()).sort((a, b) => a.value - b.value);
+  }, [defontanaConditions]);
+
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return customers;
@@ -1471,7 +1558,7 @@ function CustomerManager() {
     });
   }, [customers, search]);
 
-  return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">CONFIGURACION</p><h1>Clientes</h1></div><div className="topbar-actions"><span className="topbar-date d-none d-sm-inline">Gestión de clientes</span><button className="btn btn-primary" onClick={() => openCustomer()}><Plus size={18} />Nuevo cliente</button><StockAlertBell /></div></header><div className="admin-content"><section className="admin-summary"><div><p className="eyebrow">CLIENTES</p><h2>Administra tus clientes</h2><p>Gestiona sus datos, alias comercial, descuento y direcciones de despacho.</p></div><div className="summary-metric"><span>{customers.length}</span><small>Clientes registrados</small></div></section><section className="content-panel"><div className="panel-heading"><div><h2>Listado de clientes</h2><p>Clientes activos e inactivos registrados en la plataforma.</p></div><span className="panel-count">{filteredCustomers.length} {filteredCustomers.length === 1 ? "registro" : "registros"}{search.trim() ? ` (de ${customers.length})` : ""}</span></div><div className="admin-order-filters customer-filters"><label className="filter-cliente">Cliente<input className="form-control" type="search" placeholder="Buscar por alias (fantasía), razón social, RUT o celular..." value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>{error && !customerFormOpen && !addressCustomer && <div className="alert alert-danger mt-3">{error}</div>}{loading ? <p className="mt-4 text-secondary">Cargando clientes...</p> : <div className="customer-table mt-4"><div className="customer-table-head"><span>RUT</span><span>Razón Social / Nombre</span><span>Alias (Fantasía)</span><span>Celular</span><span className="customer-email">Correo</span><span>%</span><span>Crédito</span><span>Activo</span><span>Acciones</span></div>{filteredCustomers.length ? filteredCustomers.map((customer) => <div className="customer-row" key={customer.id}><span title={customer.rut || ""}>{customer.rut || "-"}</span><strong title={customer.nombre || ""}>{customer.nombre || "-"}</strong><span>{customer.alias ? <span className="customer-alias-tag" title={customer.alias}>{customer.alias}</span> : <span className="text-muted">-</span>}</span><span title={customer.celular || ""}>{customer.celular || "-"}</span><span className="customer-email" title={customer.correo || ""}>{customer.correo || "-"}</span><span>{Number(customer.porcentaje)}%</span><span>{customer.dias_credito ? `${customer.dias_credito} d` : "0 d"}</span><span className={customer.activo ? "status-active" : "status-inactive"}>{customer.activo ? "Activo" : "Inactivo"}</span><div className="customer-actions"><button className="icon-button category-edit" type="button" onClick={() => openAddresses(customer)} aria-label="Gestionar direcciones" title="Direcciones"><MapPin size={16} /></button><button className="icon-button category-edit" type="button" onClick={() => openCustomer(customer)} aria-label="Editar cliente" title="Editar cliente"><Pencil size={16} /></button></div></div>) : <p className="text-secondary p-4 mb-0">{search.trim() ? "No se encontraron clientes que coincidan con la búsqueda." : "Aún no hay clientes registrados."}</p>}</div>}</section></div>{customerFormOpen && <div className="modal-backdrop-custom"><form className="category-modal product-modal" onSubmit={saveCustomer}><header><div><p className="eyebrow">CONFIGURACION</p><h2>{selectedCustomer ? "Editar cliente" : "Nuevo cliente"}</h2></div><button type="button" className="icon-button" onClick={() => { setCustomerFormOpen(false); setSelectedCustomer(null); setForm(blankCustomer); }} aria-label="Cerrar formulario"><X size={19} /></button></header><div className="modal-body-custom">{error && <div className="alert alert-danger mb-3">{error}</div>}<p className="form-text mt-0">Completa al menos uno: RUT, razón social, alias o celular.</p><div className="product-form-grid"><div><label className="form-label" htmlFor="customer-rut-new">RUT</label><input id="customer-rut-new" className="form-control" value={form.rut} onChange={(event) => setField("rut", event.target.value)} /></div><div><label className="form-label" htmlFor="customer-name-new">Razón Social / Nombre</label><input id="customer-name-new" className="form-control" value={form.nombre} onChange={(event) => setField("nombre", event.target.value)} /></div><div><label className="form-label" htmlFor="customer-alias-new">Alias / Nombre de Fantasía</label><input id="customer-alias-new" className="form-control" placeholder="Ej: Minimarket Don Pepe" maxLength="180" value={form.alias} onChange={(event) => setField("alias", event.target.value)} /></div><div><label className="form-label" htmlFor="customer-phone-new">Celular</label><input id="customer-phone-new" className="form-control" value={form.celular} onChange={(event) => setField("celular", event.target.value)} /></div><div><label className="form-label" htmlFor="customer-email-new">Correo</label><input id="customer-email-new" className="form-control" type="email" value={form.correo} onChange={(event) => setField("correo", event.target.value)} /></div><div><label className="form-label" htmlFor="customer-percentage-new">Porcentaje</label><input id="customer-percentage-new" className="form-control" type="number" min="0" max="100" step="0.01" value={form.porcentaje} onChange={(event) => setField("porcentaje", event.target.value)} required /></div><div><label className="form-label" htmlFor="customer-credit-days-new">Días de crédito</label><input id="customer-credit-days-new" className="form-control" type="number" min="0" max="365" step="1" value={form.dias_credito} onChange={(event) => setField("dias_credito", event.target.value)} required /></div></div><div className="status-toggle"><div><strong>Cliente activo</strong><small>Los clientes inactivos no pueden acceder al portal.</small></div><label className="switch"><input type="checkbox" checked={form.activo} onChange={(event) => setField("activo", event.target.checked)} /><span /></label></div></div><footer><button className="btn btn-light" type="button" onClick={() => { setCustomerFormOpen(false); setSelectedCustomer(null); setForm(blankCustomer); }}>Cancelar</button><button className="btn btn-primary" disabled={saving}>{saving ? "Guardando..." : <><Save size={17} />Guardar cliente</>}</button></footer></form></div>}{addressCustomer && <div className="modal-backdrop-custom"><form className="category-modal product-modal" onSubmit={saveAddress}><header><div><p className="eyebrow">DIRECCIONES</p><h2>{addressCustomer.nombre || addressCustomer.alias || addressCustomer.rut || "Cliente"}</h2></div><button type="button" className="icon-button" onClick={() => setAddressCustomer(null)} aria-label="Cerrar direcciones"><X size={19} /></button></header><div className="modal-body-custom">{error && <div className="alert alert-danger mb-3">{error}</div>}<div className="address-table"><div className="address-table-head"><span>Dirección</span><span>Comuna</span><span>Principal</span><span>Activo</span></div>{addressCustomer.direcciones?.map((address) => <div className="address-row" key={address.id}><span>{address.direccion}</span><span>{address.comuna || "-"}</span><label className="switch"><input type="checkbox" checked={address.principal} disabled={saving} onChange={(event) => updateAddress(address, { principal: event.target.checked })} /><span /></label><label className="switch"><input type="checkbox" checked={address.activo} disabled={saving || address.principal} onChange={(event) => updateAddress(address, { activo: event.target.checked })} /><span /></label></div>)}{!addressCustomer.direcciones?.length && <p className="text-secondary py-3 mb-0">Aún no hay direcciones.</p>}</div><div className="address-form"><div><label className="form-label" htmlFor="new-address">Dirección</label><input id="new-address" className="form-control" value={addressForm.direccion} onChange={(event) => setAddressForm((current) => ({ ...current, direccion: event.target.value }))} required /></div><div><label className="form-label" htmlFor="new-district">Comuna</label><input id="new-district" className="form-control" value={addressForm.comuna} onChange={(event) => setAddressForm((current) => ({ ...current, comuna: event.target.value }))} /></div><label className="switch address-principal"><input type="checkbox" checked={addressForm.principal} onChange={(event) => setAddressForm((current) => ({ ...current, principal: event.target.checked }))} /><span /></label><label className="switch address-active"><input type="checkbox" checked={addressForm.activo} onChange={(event) => setAddressForm((current) => ({ ...current, activo: event.target.checked }))} /><span /></label></div></div><footer><button className="btn btn-light" type="button" onClick={() => setAddressCustomer(null)}>Cerrar</button><button className="btn btn-primary" disabled={saving}>{saving ? "Guardando..." : <><Plus size={17} />Agregar dirección</>}</button></footer></form></div>}</>;
+  return <><header className="admin-topbar"><div className="topbar-title"><p className="eyebrow mb-1">CONFIGURACION</p><h1>Clientes</h1></div><div className="topbar-actions"><span className="topbar-date d-none d-sm-inline">Gestión de clientes</span><button className="btn btn-primary" onClick={() => openCustomer()}><Plus size={18} />Nuevo cliente</button><StockAlertBell /></div></header><div className="admin-content"><section className="admin-summary"><div><p className="eyebrow">CLIENTES</p><h2>Administra tus clientes</h2><p>Gestiona sus datos, alias comercial, descuento y direcciones de despacho.</p></div><div className="summary-metric"><span>{customers.length}</span><small>Clientes registrados</small></div></section><section className="content-panel"><div className="panel-heading"><div><h2>Listado de clientes</h2><p>Clientes activos e inactivos registrados en la plataforma.</p></div><span className="panel-count">{filteredCustomers.length} {filteredCustomers.length === 1 ? "registro" : "registros"}{search.trim() ? ` (de ${customers.length})` : ""}</span></div><div className="admin-order-filters customer-filters"><label className="filter-cliente">Cliente<input className="form-control" type="search" placeholder="Buscar por alias (fantasía), razón social, RUT o celular..." value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>{error && !customerFormOpen && !addressCustomer && <div className="alert alert-danger mt-3">{error}</div>}{loading ? <p className="mt-4 text-secondary">Cargando clientes...</p> : <div className="customer-table mt-4"><div className="customer-table-head"><span>RUT</span><span>Razón Social / Nombre</span><span>Alias (Fantasía)</span><span>Celular</span><span className="customer-email">Correo</span><span>%</span><span>Crédito</span><span>Activo</span><span>Acciones</span></div>{filteredCustomers.length ? filteredCustomers.map((customer) => <div className="customer-row" key={customer.id}><span title={customer.rut || ""}>{customer.rut || "-"}</span><strong title={customer.nombre || ""}>{customer.nombre || "-"}</strong><span>{customer.alias ? <span className="customer-alias-tag" title={customer.alias}>{customer.alias}</span> : <span className="text-muted">-</span>}</span><span title={customer.celular || ""}>{customer.celular || "-"}</span><span className="customer-email" title={customer.correo || ""}>{customer.correo || "-"}</span><span>{Number(customer.porcentaje)}%</span><span>{customer.dias_credito ? `${customer.dias_credito} d` : "0 d"}</span><span className={customer.activo ? "status-active" : "status-inactive"}>{customer.activo ? "Activo" : "Inactivo"}</span><div className="customer-actions"><button className="icon-button category-edit" type="button" onClick={() => openAddresses(customer)} aria-label="Gestionar direcciones" title="Direcciones"><MapPin size={16} /></button><button className="icon-button category-edit" type="button" onClick={() => openCustomer(customer)} aria-label="Editar cliente" title="Editar cliente"><Pencil size={16} /></button></div></div>) : <p className="text-secondary p-4 mb-0">{search.trim() ? "No se encontraron clientes que coincidan con la búsqueda." : "Aún no hay clientes registrados."}</p>}</div>}</section></div>{customerFormOpen && <div className="modal-backdrop-custom"><form className="category-modal product-modal" onSubmit={saveCustomer}><header><div><p className="eyebrow">CONFIGURACION</p><h2>{selectedCustomer ? "Editar cliente" : "Nuevo cliente"}</h2></div><button type="button" className="icon-button" onClick={() => { setCustomerFormOpen(false); setSelectedCustomer(null); setForm(blankCustomer); }} aria-label="Cerrar formulario"><X size={19} /></button></header><div className="modal-body-custom">{error && <div className="alert alert-danger mb-3">{error}</div>}<p className="form-text mt-0">Completa al menos uno: RUT, razón social, alias o celular.</p><div className="product-form-grid"><div><label className="form-label" htmlFor="customer-rut-new">RUT</label><input id="customer-rut-new" className="form-control" value={form.rut} onChange={(event) => setField("rut", event.target.value)} /></div><div><label className="form-label" htmlFor="customer-name-new">Razón Social / Nombre</label><input id="customer-name-new" className="form-control" value={form.nombre} onChange={(event) => setField("nombre", event.target.value)} /></div><div><label className="form-label" htmlFor="customer-alias-new">Alias / Nombre de Fantasía</label><input id="customer-alias-new" className="form-control" placeholder="Ej: Minimarket Don Pepe" maxLength="180" value={form.alias} onChange={(event) => setField("alias", event.target.value)} /></div><div><label className="form-label" htmlFor="customer-phone-new">Celular</label><input id="customer-phone-new" className="form-control" value={form.celular} onChange={(event) => setField("celular", event.target.value)} /></div><div><label className="form-label" htmlFor="customer-email-new">Correo</label><input id="customer-email-new" className="form-control" type="email" value={form.correo} onChange={(event) => setField("correo", event.target.value)} /></div><div><label className="form-label" htmlFor="customer-percentage-new">Porcentaje</label><input id="customer-percentage-new" className="form-control" type="number" min="0" max="100" step="0.01" value={form.porcentaje} onChange={(event) => setField("porcentaje", event.target.value)} required /></div><div><label className="form-label" htmlFor="customer-credit-days-new">Días de crédito</label><select id="customer-credit-days-new" className="form-select" value={String(form.dias_credito ?? "0")} onChange={(event) => setField("dias_credito", event.target.value)} required>{!creditDayOptions.some((opt) => String(opt.value) === String(form.dias_credito ?? "0")) && <option value={String(form.dias_credito)} disabled>{form.dias_credito} días (actual · no disponible en Defontana)</option>}{creditDayOptions.map((opt) => <option key={opt.value} value={String(opt.value)}>{opt.label}</option>)}</select></div></div><div className="status-toggle"><div><strong>Cliente activo</strong><small>Los clientes inactivos no pueden acceder al portal.</small></div><label className="switch"><input type="checkbox" checked={form.activo} onChange={(event) => setField("activo", event.target.checked)} /><span /></label></div></div><footer><button className="btn btn-light" type="button" onClick={() => { setCustomerFormOpen(false); setSelectedCustomer(null); setForm(blankCustomer); }}>Cancelar</button><button className="btn btn-primary" disabled={saving}>{saving ? "Guardando..." : <><Save size={17} />Guardar cliente</>}</button></footer></form></div>}{addressCustomer && <div className="modal-backdrop-custom"><form className="category-modal product-modal" onSubmit={saveAddress}><header><div><p className="eyebrow">DIRECCIONES</p><h2>{addressCustomer.nombre || addressCustomer.alias || addressCustomer.rut || "Cliente"}</h2></div><button type="button" className="icon-button" onClick={() => setAddressCustomer(null)} aria-label="Cerrar direcciones"><X size={19} /></button></header><div className="modal-body-custom">{error && <div className="alert alert-danger mb-3">{error}</div>}<div className="address-table"><div className="address-table-head"><span>Dirección</span><span>Comuna</span><span>Principal</span><span>Activo</span></div>{addressCustomer.direcciones?.map((address) => <div className="address-row" key={address.id}><span>{address.direccion}</span><span>{address.comuna || "-"}</span><label className="switch"><input type="checkbox" checked={address.principal} disabled={saving} onChange={(event) => updateAddress(address, { principal: event.target.checked })} /><span /></label><label className="switch"><input type="checkbox" checked={address.activo} disabled={saving || address.principal} onChange={(event) => updateAddress(address, { activo: event.target.checked })} /><span /></label></div>)}{!addressCustomer.direcciones?.length && <p className="text-secondary py-3 mb-0">Aún no hay direcciones.</p>}</div><div className="address-form"><div><label className="form-label" htmlFor="new-address">Dirección</label><input id="new-address" className="form-control" value={addressForm.direccion} onChange={(event) => setAddressForm((current) => ({ ...current, direccion: event.target.value }))} required /></div><div><label className="form-label" htmlFor="new-district">Comuna</label><input id="new-district" className="form-control" value={addressForm.comuna} onChange={(event) => setAddressForm((current) => ({ ...current, comuna: event.target.value }))} /></div><label className="switch address-principal"><input type="checkbox" checked={addressForm.principal} onChange={(event) => setAddressForm((current) => ({ ...current, principal: event.target.checked }))} /><span /></label><label className="switch address-active"><input type="checkbox" checked={addressForm.activo} onChange={(event) => setAddressForm((current) => ({ ...current, activo: event.target.checked }))} /><span /></label></div></div><footer><button className="btn btn-light" type="button" onClick={() => setAddressCustomer(null)}>Cerrar</button><button className="btn btn-primary" disabled={saving}>{saving ? "Guardando..." : <><Plus size={17} />Agregar dirección</>}</button></footer></form></div>}</>;
 }
 
 function AdminOrderManager({ initialOpenCrearPedidoVoz = false, onResetInitialOpenCrearPedidoVoz } = {}) {
@@ -2851,7 +2938,8 @@ const [loading, setLoading] = useState(true);
                   activeSection === "commercial_settings" ||
                   activeSection === "notification_logs" ||
                   activeSection === "session_logs" ||
-                  activeSection === "camila_logs"
+                  activeSection === "camila_logs" ||
+                  activeSection === "defontana_logs"
                     ? "active"
                     : ""
                 }
@@ -2939,6 +3027,16 @@ const [loading, setLoading] = useState(true);
                       >
                         <Bot size={17} />
                         <span>Log Camila</span>
+                      </button>
+                      <button
+                        className={activeSection === "defontana_logs" ? "active" : ""}
+                        onClick={() => {
+                          setSection("defontana_logs");
+                          setMenuOpen(false);
+                        }}
+                      >
+                        <Database size={17} />
+                        <span>Log Defontana</span>
                       </button>
                     </>
                   )}
@@ -3051,6 +3149,10 @@ const [loading, setLoading] = useState(true);
       ) : activeSection === "camila_logs" ? (
         <section className="admin-workspace">
           <CamilaLogs />
+        </section>
+      ) : activeSection === "defontana_logs" ? (
+        <section className="admin-workspace">
+          <DefontanaLogs />
         </section>
       ) : activeSection === "users" ? (
         <section className="admin-workspace">

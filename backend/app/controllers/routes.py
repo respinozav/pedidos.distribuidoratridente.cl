@@ -49,6 +49,7 @@ from app.models.entities import (
     Categoria,
     Cliente,
     Credito,
+    DefontanaLog,
     DetallePedido,
     DetalleVentaVendedor,
     Direccion,
@@ -114,6 +115,9 @@ from app.schemas.dto import (
     DashboardCustomerRankItem,
     DashboardProductRankItem,
     DashboardResumenOutput,
+    DefontanaLogOutput,
+    DefontanaLogPage,
+    DefontanaLogStats,
     DictadoInterpretadoInput,
     DictadoInterpretadoOutput,
     DetalleVentaVendedorOutput,
@@ -163,6 +167,7 @@ from app.schemas.dto import (
 from app.api.endpoints.system_settings import router as system_settings_router
 from app.api.endpoints.whatsapp import router as whatsapp_router
 from app.api.endpoints.configuracion_avisos import router as configuracion_avisos_router
+from app.api.endpoints.prospectos_camila import router as prospectos_camila_router
 from app.services.notifications import (
     _order_pdf_filename,
     dispatch_order_notifications_in_background,
@@ -174,6 +179,12 @@ from app.services.notifications import (
 )
 
 from app.services.defontana_service import DefontanaService
+from app.services.defontana_credit_sync import (
+    create_client_with_credit,
+    get_payment_conditions,
+    sync_client_credit_days,
+    update_client_with_credit,
+)
 from app.services.ordering import OrderService
 from app.services.pricing import customer_product_box_price, customer_product_price
 from app.services.catalog import build_full_catalog_pdf, build_public_catalog_pdf, invalidate_catalog_cache
@@ -194,12 +205,14 @@ from app.services.cart_service import CartService
 from app.services.asistente_pedido_service import AsistentePedidoService
 from app.services.ticket_notifications import dispatch_ticket_notification
 from app.services.ticket_pdf import generar_reporte_tickets_pdf
+from app.services.defontana_service import record_defontana_log
 
 
 router = APIRouter(prefix="/api")
 router.include_router(system_settings_router)
 router.include_router(whatsapp_router)
 router.include_router(configuracion_avisos_router)
+router.include_router(prospectos_camila_router)
 
 
 def extract_client_info(request: Request) -> tuple[str | None, str | None]:
@@ -715,16 +728,12 @@ def add_customer_profile_address(
     entity = Repository(Direccion, database).add(Direccion(cliente_id=current_customer.id, **values))
     database.commit()
     # Sincronización proactiva de dirección con Defontana si está configurado
-    try:
-        defontana = DefontanaService()
-        if defontana.is_configured() and current_customer.rut:
-            client_data = defontana.resolve_client(current_customer.rut)
-            if client_data:
-                defontana.update_client(current_customer, entity, client_data=client_data)
-            else:
-                defontana.create_client(current_customer, entity)
-    except Exception as exc:
-        logger.warning("No se pudo sincronizar proactivamente dirección de cliente %s en Defontana: %s", current_customer.rut, exc)
+    DefontanaService().sync_client(
+        current_customer,
+        entity,
+        action="SINCRONIZAR_DIRECCION",
+        session_hint=database,
+    )
     return entity
 
 
@@ -750,6 +759,12 @@ def update_customer_profile_address(
         values = payload.model_dump()
     Repository(Direccion, database).update(address, values)
     database.commit()
+    DefontanaService().sync_client(
+        current_customer,
+        address,
+        action="ACTUALIZAR_DIRECCION",
+        session_hint=database,
+    )
     return address
 
 
@@ -1224,6 +1239,15 @@ def create_product(payload: ProductInput, database: DatabaseSession, _: AdminUse
             )
         if df_code:
             assigned_code = df_code
+    else:
+        record_defontana_log(
+            tipo_operacion="PRODUCTO",
+            accion="CREAR_PRODUCTO",
+            estado="OMITIDO",
+            referencia=f"{assigned_code} - {payload.nombre}",
+            mensaje="Defontana ERP no está configurada; creación de producto en ERP omitida.",
+            session_hint=database,
+        )
 
     # Validar que el código asignado no colisione localmente antes de persistir
     duplicate_assigned = database.scalar(
@@ -1277,6 +1301,15 @@ def update_product(product_id: UUID, payload: ProductInput, database: DatabaseSe
                 status.HTTP_400_BAD_REQUEST,
                 f"Defontana no aceptó la modificación del producto: {err}",
             )
+    else:
+        record_defontana_log(
+            tipo_operacion="PRODUCTO",
+            accion="ACTUALIZAR_PRODUCTO",
+            estado="OMITIDO",
+            referencia=f"{product_code} - {payload.nombre}",
+            mensaje="Defontana ERP no está configurada; actualización de producto en ERP omitida.",
+            session_hint=database,
+        )
 
     update_data = payload.model_dump()
     if update_data.get("imagen_url"):
@@ -1304,6 +1337,14 @@ def sync_product_to_defontana(product_id: UUID, database: DatabaseSession, _: Ad
     category_name = category.nombre if category else None
     defontana_service = DefontanaService()
     if not defontana_service.is_configured():
+        record_defontana_log(
+            tipo_operacion="PRODUCTO",
+            accion="SINCRONIZAR_PRODUCTO",
+            estado="OMITIDO",
+            referencia=f"{entity.codigo} - {entity.nombre}",
+            mensaje="Defontana ERP no está configurada; sincronización manual omitida.",
+            session_hint=database,
+        )
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Defontana no está configurada")
     ok, err = defontana_service.sync_product(
         code=entity.codigo,
@@ -1354,25 +1395,75 @@ def list_customers(
     return list(database.scalars(stmt))
 
 
+def _build_customer_output_with_credit_sync(
+    entity: Cliente,
+    database: DatabaseSession,
+    should_sync: bool,
+) -> CustomerOutput:
+    output = CustomerOutput.model_validate(entity, from_attributes=True)
+    if not should_sync:
+        return output
+
+    try:
+        defontana = DefontanaService()
+        if not defontana.is_configured():
+            return output
+
+        principal_dir = database.scalar(
+            select(Direccion)
+            .where(Direccion.cliente_id == entity.id, Direccion.activo.is_(True))
+            .order_by(Direccion.principal.desc(), Direccion.created_at.asc())
+            .limit(1)
+        )
+        ok, cond_code, msg = sync_client_credit_days(defontana, entity, principal_dir)
+        output.defontana_credito_sync = ok
+        output.defontana_credito_condicion = cond_code
+        output.defontana_credito_mensaje = msg or None
+    except Exception as exc:
+        logger.warning("No se pudo sincronizar días de crédito para cliente %s en Defontana: %s", entity.id, exc)
+        output.defontana_credito_sync = False
+        output.defontana_credito_condicion = None
+        output.defontana_credito_mensaje = (
+            "Cliente guardado localmente, pero ocurrió un error al sincronizar los días de crédito con Defontana."
+        )
+    return output
+
+
 @router.post("/clientes", response_model=CustomerOutput, status_code=status.HTTP_201_CREATED, tags=["Clientes"])
-def create_customer(payload: CustomerCreate, database: DatabaseSession, _: AdminOrVendedorUser) -> Cliente:
+def create_customer(payload: CustomerCreate, database: DatabaseSession, _: AdminOrVendedorUser) -> CustomerOutput:
     values = payload.model_dump(exclude={"password"})
     entity = Repository(Cliente, database).add(Cliente(**values, password_hash=hash_password(payload.password)))
     database.commit()
-    return entity
+    database.refresh(entity)
+    should_sync = int(entity.dias_credito or 0) > 0
+    return _build_customer_output_with_credit_sync(entity, database, should_sync=should_sync)
 
 
 @router.put("/clientes/{customer_id}", response_model=CustomerOutput, tags=["Clientes"])
-def update_customer(customer_id: UUID, payload: CustomerUpdate, database: DatabaseSession, _: AdminOrVendedorUser) -> Cliente:
+def update_customer(customer_id: UUID, payload: CustomerUpdate, database: DatabaseSession, _: AdminOrVendedorUser) -> CustomerOutput:
     entity = Repository(Cliente, database).get(customer_id)
     if not entity or entity.eliminado_at:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Cliente no encontrado")
+    previous_dias_credito = int(entity.dias_credito or 0)
     values = payload.model_dump(exclude={"password"})
     if payload.password:
         values["password_hash"] = hash_password(payload.password)
     Repository(Cliente, database).update(entity, values)
     database.commit()
-    return entity
+    database.refresh(entity)
+    new_dias_credito = int(entity.dias_credito or 0)
+    should_sync = new_dias_credito != previous_dias_credito
+    return _build_customer_output_with_credit_sync(entity, database, should_sync=should_sync)
+
+
+@router.get("/admin/defontana/payment-conditions", tags=["Defontana"])
+def list_defontana_payment_conditions(_: AdminOrVendedorUser):
+    """Lista las condiciones de pago/crédito configuradas en Defontana ERP."""
+    service = DefontanaService()
+    if not service.is_configured():
+        return {"configured": False, "items": []}
+    items = get_payment_conditions(service)
+    return {"configured": True, "items": items}
 
 
 @router.post("/clientes/{customer_id}/direcciones", response_model=AddressOutput, status_code=status.HTTP_201_CREATED, tags=["Clientes"])
@@ -1395,9 +1486,9 @@ def add_address(customer_id: UUID, payload: AddressInput, database: DatabaseSess
         if defontana.is_configured() and customer.rut:
             client_data = defontana.resolve_client(customer.rut)
             if client_data:
-                defontana.update_client(customer, entity, client_data=client_data)
+                update_client_with_credit(defontana, customer, entity, client_data=client_data)
             else:
-                defontana.create_client(customer, entity)
+                create_client_with_credit(defontana, customer, entity)
     except Exception as exc:
         logger.warning("No se pudo sincronizar proactivamente dirección agregada para cliente %s en Defontana: %s", customer.rut, exc)
     return entity
@@ -1426,6 +1517,14 @@ def update_address(
         payload_values = payload.model_dump()
     Repository(Direccion, database).update(address, payload_values)
     database.commit()
+    customer = database.get(Cliente, customer_id)
+    if customer and not customer.eliminado_at:
+        DefontanaService().sync_client(
+            customer,
+            address,
+            action="ACTUALIZAR_DIRECCION",
+            session_hint=database,
+        )
     return address
 
 
@@ -1822,6 +1921,41 @@ def list_notification_logs(
     )
 
 
+@router.get("/admin/pedidos/logs/errores-hoy", response_model=NotificationLogPage, tags=["Logs Notificaciones"])
+def list_today_error_notification_logs(
+    database: DatabaseSession,
+    _: SuperAdminUser,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=200),
+) -> NotificationLogPage:
+    """Lista únicamente los logs de notificaciones con error (FALLIDO) del día de hoy en horario Chile."""
+    chile_tz = ZoneInfo("America/Santiago")
+    now_chile = datetime.now(chile_tz)
+    start_of_day = now_chile.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_of_day = now_chile.replace(hour=23, minute=59, second=59, microsecond=999999)
+
+    statement = select(PedidoNotificacionLog).where(
+        PedidoNotificacionLog.estado == "FALLIDO",
+        PedidoNotificacionLog.created_at >= start_of_day,
+        PedidoNotificacionLog.created_at <= end_of_day,
+    )
+
+    total = database.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    logs = list(
+        database.scalars(
+            statement.order_by(PedidoNotificacionLog.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    return NotificationLogPage(
+        items=[PedidoNotificacionLogOutput.model_validate(log, from_attributes=True) for log in logs],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
 @router.get("/admin/pedidos/logs/stats", response_model=NotificationLogStats, tags=["Logs Notificaciones"])
 def notification_logs_stats(database: DatabaseSession, _: SuperAdminUser) -> NotificationLogStats:
     """Obtiene métricas rápidas de los logs de notificaciones."""
@@ -1929,6 +2063,15 @@ def retry_order_defontana_sync(order_id: UUID, database: DatabaseSession, _: Adm
 
     service = DefontanaService()
     if not service.is_configured():
+        record_defontana_log(
+            tipo_operacion="PEDIDO",
+            accion="SINCRONIZAR_PEDIDO",
+            estado="OMITIDO",
+            referencia=f"Pedido #{str(order_id).split('-')[0].upper()}",
+            mensaje="Defontana ERP no está configurada en el servidor.",
+            pedido_id=order_id,
+            session_hint=database,
+        )
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Defontana no está configurada en el servidor")
 
     folio, err = service.sync_order(order_id, session=database, auto_commit=True)
@@ -1954,6 +2097,14 @@ def retry_all_pending_defontana_orders(database: DatabaseSession, _: AdminUser):
     """Sincroniza en lote todos los pedidos pendientes con error en Defontana."""
     service = DefontanaService()
     if not service.is_configured():
+        record_defontana_log(
+            tipo_operacion="PEDIDO",
+            accion="SINCRONIZAR_LOTE_PEDIDOS",
+            estado="OMITIDO",
+            referencia="Sincronización en lote",
+            mensaje="Defontana ERP no está configurada en el servidor.",
+            session_hint=database,
+        )
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Defontana no está configurada en el servidor")
 
     pending_orders = list(
@@ -2009,6 +2160,161 @@ def get_defontana_connection_status(_: AdminUser):
     """Consulta el estado en vivo de la conexión con Defontana ERP."""
     service = DefontanaService()
     return service.test_connection()
+
+
+@router.get("/admin/defontana/logs", response_model=DefontanaLogPage, tags=["Defontana"])
+def list_defontana_logs(
+    database: DatabaseSession,
+    _: SuperAdminUser,
+    tipo_operacion: str | None = None,
+    estado: str | None = None,
+    search: str | None = Query(default=None, max_length=150),
+    desde: str | None = None,
+    hasta: str | None = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> DefontanaLogPage:
+    """Lista los logs de integración con Defontana con filtros avanzados y paginación."""
+    statement = select(DefontanaLog)
+    if tipo_operacion:
+        statement = statement.where(DefontanaLog.tipo_operacion == tipo_operacion.upper())
+    if estado:
+        statement = statement.where(DefontanaLog.estado == estado.upper())
+    if search:
+        cleaned_search = search.strip().lstrip("#").strip()
+        search_pattern = f"%{cleaned_search}%"
+        raw_pattern = f"%{search.strip()}%"
+        statement = statement.where(
+            (cast(DefontanaLog.pedido_id, String).ilike(search_pattern))
+            | (DefontanaLog.referencia.ilike(raw_pattern))
+            | (DefontanaLog.folio.ilike(raw_pattern))
+            | (DefontanaLog.accion.ilike(raw_pattern))
+            | (DefontanaLog.mensaje.ilike(raw_pattern))
+            | (DefontanaLog.error.ilike(raw_pattern))
+        )
+    chile_tz = ZoneInfo("America/Santiago")
+    if desde:
+        try:
+            from_dt = datetime.strptime(f"{desde} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=chile_tz)
+            statement = statement.where(DefontanaLog.created_at >= from_dt)
+        except ValueError:
+            pass
+    if hasta:
+        try:
+            to_dt = datetime.strptime(f"{hasta} 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=chile_tz)
+            statement = statement.where(DefontanaLog.created_at <= to_dt)
+        except ValueError:
+            pass
+
+    total = database.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    logs = list(
+        database.scalars(
+            statement.order_by(DefontanaLog.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    return DefontanaLogPage(
+        items=[DefontanaLogOutput.model_validate(log, from_attributes=True) for log in logs],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/admin/defontana/logs/errores-hoy", response_model=DefontanaLogPage, tags=["Defontana"])
+def list_today_error_defontana_logs(
+    database: DatabaseSession,
+    _: SuperAdminUser,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=200),
+) -> DefontanaLogPage:
+    """Lista únicamente los logs de Defontana con error (FALLIDO) del día de hoy en horario Chile."""
+    chile_tz = ZoneInfo("America/Santiago")
+    now_chile = datetime.now(chile_tz)
+    start_of_day = now_chile.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_of_day = now_chile.replace(hour=23, minute=59, second=59, microsecond=999999)
+
+    statement = select(DefontanaLog).where(
+        DefontanaLog.estado == "FALLIDO",
+        DefontanaLog.created_at >= start_of_day,
+        DefontanaLog.created_at <= end_of_day,
+    )
+
+    total = database.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    logs = list(
+        database.scalars(
+            statement.order_by(DefontanaLog.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    return DefontanaLogPage(
+        items=[DefontanaLogOutput.model_validate(log, from_attributes=True) for log in logs],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/admin/defontana/logs/stats", response_model=DefontanaLogStats, tags=["Defontana"])
+def defontana_logs_stats(database: DatabaseSession, _: SuperAdminUser) -> DefontanaLogStats:
+    """Obtiene métricas rápidas de los logs de integración con Defontana."""
+    chile_tz = ZoneInfo("America/Santiago")
+    now_chile = datetime.now(chile_tz)
+    start_of_day = now_chile.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_of_day = now_chile.replace(hour=23, minute=59, second=59, microsecond=999999)
+
+    total = database.scalar(select(func.count(DefontanaLog.id))) or 0
+    exitosos = (
+        database.scalar(select(func.count(DefontanaLog.id)).where(DefontanaLog.estado == "EXITOSO")) or 0
+    )
+    fallidos = (
+        database.scalar(select(func.count(DefontanaLog.id)).where(DefontanaLog.estado == "FALLIDO")) or 0
+    )
+    pedidos_fallidos = (
+        database.scalar(
+            select(func.count(DefontanaLog.id)).where(
+                DefontanaLog.tipo_operacion == "PEDIDO", DefontanaLog.estado == "FALLIDO"
+            )
+        )
+        or 0
+    )
+    productos_fallidos = (
+        database.scalar(
+            select(func.count(DefontanaLog.id)).where(
+                DefontanaLog.tipo_operacion == "PRODUCTO", DefontanaLog.estado == "FALLIDO"
+            )
+        )
+        or 0
+    )
+    clientes_fallidos = (
+        database.scalar(
+            select(func.count(DefontanaLog.id)).where(
+                DefontanaLog.tipo_operacion == "CLIENTE", DefontanaLog.estado == "FALLIDO"
+            )
+        )
+        or 0
+    )
+    errores_hoy = (
+        database.scalar(
+            select(func.count(DefontanaLog.id)).where(
+                DefontanaLog.estado == "FALLIDO",
+                DefontanaLog.created_at >= start_of_day,
+                DefontanaLog.created_at <= end_of_day,
+            )
+        )
+        or 0
+    )
+    return DefontanaLogStats(
+        total=total,
+        exitosos=exitosos,
+        fallidos=fallidos,
+        pedidos_fallidos=pedidos_fallidos,
+        productos_fallidos=productos_fallidos,
+        clientes_fallidos=clientes_fallidos,
+        errores_hoy=errores_hoy,
+    )
 
 
 def _serialize_publicidad(publicidad: Publicidad, customer: Cliente | None = None) -> PublicidadOutput:
