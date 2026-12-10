@@ -29,6 +29,7 @@ import { useSessionInactivity } from "./hooks/useSessionInactivity";
 import LoadingScreen from "./components/LoadingScreen";
 import ViewLoading from "./components/ViewLoading";
 import { loadingService } from "./services/loadingService";
+import { attachCustomerRutValidator } from "./utils/formatters";
 
 
 const money = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
@@ -1389,6 +1390,11 @@ function CustomerManager() {
       passwordField.remove();
     };
   }, [customerFormOpen, selectedCustomer]);
+
+  useEffect(() => attachCustomerRutValidator({
+    open: customerFormOpen,
+    onNormalized: (formatted) => setField("rut", formatted),
+  }), [customerFormOpen]);
 
   function setField(field, value) {
     setForm((current) => ({ ...current, [field]: value }));

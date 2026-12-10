@@ -1,4 +1,5 @@
 import base64
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -178,12 +179,63 @@ class CustomerPage(BaseModel):
     page_size: int
 
 
-class CustomerCreate(CustomerInput):
+def normalize_and_validate_rut(value: str | None) -> str | None:
+    """Valida un RUT chileno (módulo 11) y lo normaliza a formato 'XXXXXXXX-X' sin puntos y con K mayúscula."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("RUT inválido.")
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if not re.fullmatch(r"[0-9kK.\-\s]+", trimmed):
+        raise ValueError("RUT inválido: usa solo números, guion y dígito verificador (0-9 o K).")
+    if "-" in trimmed and not re.fullmatch(r"[0-9.\s]+-\s*[0-9kK]", trimmed):
+        raise ValueError("RUT inválido: formato incorrecto alrededor del guion (ej: 76599560-4).")
+
+    clean = re.sub(r"[.\-\s]", "", trimmed).upper()
+    if len(clean) < 2:
+        raise ValueError("RUT inválido: debes ingresar cuerpo y dígito verificador (ej: 76599560-4).")
+
+    body_raw, dv = clean[:-1], clean[-1]
+    if not body_raw.isdigit() or dv not in "0123456789K":
+        raise ValueError("RUT inválido: debes ingresar cuerpo numérico y dígito verificador (0-9 o K).")
+
+    body_int = int(body_raw)
+    if body_int <= 0:
+        raise ValueError("RUT inválido.")
+    body = str(body_int)
+
+    total = 0
+    multiplier = 2
+    for ch in reversed(body):
+        total += int(ch) * multiplier
+        multiplier = 2 if multiplier == 7 else multiplier + 1
+
+    remainder = 11 - (total % 11)
+    expected_dv = "0" if remainder == 11 else ("K" if remainder == 10 else str(remainder))
+    if dv != expected_dv:
+        raise ValueError("RUT inválido: el dígito verificador no corresponde.")
+
+    formatted = f"{body}-{dv}"
+    if len(formatted) > 20:
+        raise ValueError("El RUT excede el largo máximo permitido.")
+    return formatted
+
+
+class _CustomerWriteBase(CustomerInput):
+    @field_validator("rut", mode="before")
+    @classmethod
+    def validate_and_format_rut(cls, value: str | None) -> str | None:
+        return normalize_and_validate_rut(value)
+
+
+class CustomerCreate(_CustomerWriteBase):
     correo: EmailStr
     password: str = Field(min_length=8, max_length=128)
 
 
-class CustomerUpdate(CustomerInput):
+class CustomerUpdate(_CustomerWriteBase):
     password: str | None = Field(default=None, min_length=8, max_length=128)
 
 

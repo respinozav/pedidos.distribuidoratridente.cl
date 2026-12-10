@@ -1169,6 +1169,9 @@ class DefontanaService:
         "customFields",
     }
 
+    # Delegación aislada para preservar legalCode/dataBilling y reintento de RUT en UpdateClient
+    from app.services.defontana_address_sync import update_client_resilient as update_client
+
     def get_order(self, number: int | str) -> dict[str, Any]:
         """Consulta la información y líneas de un pedido en Defontana vía GET /api/Order/Get?number={number}."""
         url = f"{self.base_url}/api/Order/Get"
@@ -1387,52 +1390,23 @@ class DefontanaService:
         dispatch_city = city_val or dist_val or "Santiago"
         dispatch_full = f"{dispatch_address}, {dispatch_district}" if addr_val else "Sin dirección registrada"
 
-        client_data = None
-        if order.cliente and order.cliente.rut:
-            client_data = self.resolve_client(order.cliente.rut)
-            if not client_data:
-                logger.info(
-                    "Cliente RUT %s no encontrado en Defontana. Registrando cliente automáticamente...",
-                    order.cliente.rut,
-                )
-                created_data = self.create_client(order.cliente, order.direccion)
-                if created_data:
-                    resolved = self.resolve_client(order.cliente.rut)
-                    client_data = resolved or created_data
-            elif order.direccion:
-                def_address = (client_data.get("address") or "").strip()
-                def_district = (client_data.get("district") or "").strip()
+        from app.services.defontana_address_sync import sync_order_client_address_before_save
 
-                address_differs = (
-                    addr_val and (
-                        def_address.lower() != addr_val.lower()
-                        or (dist_val and def_district.lower() != dist_val.lower())
-                    )
-                )
-
-                if address_differs or not def_address or def_address == "Sin Dirección":
-                    logger.info(
-                        "Dirección de despacho del pedido ('%s, %s') no coincide o no existe en Defontana ('%s, %s') para cliente %s. Actualizando cliente en Defontana...",
-                        addr_val,
-                        dist_val,
-                        def_address,
-                        def_district,
-                        order.cliente.rut,
-                    )
-                    try:
-                        update_res = self.update_client(order.cliente, order.direccion, client_data=client_data)
-                        if update_res:
-                            client_data["address"] = dispatch_address
-                            client_data["district"] = dispatch_district
-                            client_data["city"] = dispatch_city
-                    except Exception as exc:
-                        logger.warning("No se pudo actualizar la dirección del cliente %s en Defontana: %s", order.cliente.rut, exc)
-                else:
-                    logger.info(
-                        "Cliente RUT %s ya cuenta con la dirección de despacho '%s' en Defontana.",
-                        order.cliente.rut,
-                        dispatch_full,
-                    )
+        client_data, client_addr_err = sync_order_client_address_before_save(
+            self,
+            order,
+            session,
+            addr_val=addr_val,
+            dist_val=dist_val,
+            city_val=city_val,
+            dispatch_address=dispatch_address,
+            dispatch_district=dispatch_district,
+            dispatch_city=dispatch_city,
+            dispatch_full=dispatch_full,
+            auto_commit=auto_commit,
+        )
+        if client_addr_err is not None:
+            return None, client_addr_err
 
         client_file_id = (
             (client_data.get("fileID") if client_data else None)
